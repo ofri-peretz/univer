@@ -145,6 +145,22 @@ export function stepTableSkeletonBuild(state: ITableSkeletonBuildState): boolean
     return state.complete;
 }
 
+/** Measures a whole row with the same fixed grid and alignment used by full pagination. */
+export function measureInteractionTableRow(
+    ctx: ILayoutContext,
+    page: IDocumentSkeletonPage,
+    node: DataStreamTreeNode,
+    index: number,
+    config: ISectionBreakConfig
+): IDocumentSkeletonRow | undefined {
+    const state = startTableSkeletonBuild(ctx, page, ctx.viewModel, node, config);
+    if (!state) return;
+    state.rowIndex = index;
+    while (state.rowIndex === index) stepTableSkeletonBuild(state);
+    if (state.tableSkeleton.hasPageBreak) return;
+    return state.tableSkeleton.rows[0];
+}
+
 export function cachePrecomputedTableSkeleton(
     ctx: ILayoutContext,
     tableNode: DataStreamTreeNode,
@@ -695,6 +711,24 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
         _finishTableSkeletonsBuild(state);
     }
     return state.complete;
+}
+
+/** Recompute the visible first fragment, stopping once the next page begins. */
+export function measureFirstTableSlice(
+    ctx: ILayoutContext,
+    page: IDocumentSkeletonPage,
+    node: DataStreamTreeNode,
+    config: ISectionBreakConfig,
+    availableHeight: number,
+    previous: IDocumentSkeletonTable
+): IDocumentSkeletonTable | undefined {
+    const state = startTableSkeletonsBuild(ctx, page, ctx.viewModel, node, config, availableHeight);
+    if (!state) return;
+    state.createCache.tableWidth = previous.width - getTableHorizontalBorderInset(state.table);
+    while (!state.complete && state.skeTables.length === 1) stepTableSkeletonsBuild(state);
+    if (state.skeTables.length === 1) return;
+    if (!state.complete) _finishTableSkeletonsBuild(state);
+    return state.result?.fromCurrentPage ? state.skeTables[0] : undefined;
 }
 
 export function cachePrecomputedSlicedTableSkeletons(

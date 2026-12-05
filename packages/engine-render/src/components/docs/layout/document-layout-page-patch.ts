@@ -295,16 +295,17 @@ export function serializeDocumentSkeletonPage(
     };
 }
 
-export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage | IDocumentSkeletonPagePatch, delta: number): void {
+export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage | IDocumentSkeletonPagePatch, delta: number, from = -Infinity): void {
+    const shifted = (value: number) => value >= from ? value + delta : value;
     for (const note of page.notes ?? []) {
-        note.referenceIndex += delta;
+        note.referenceIndex = shifted(note.referenceIndex);
     }
     if (delta === 0) {
         return;
     }
     const shiftRange = (value: { st: number; ed: number }) => {
-        value.st += delta;
-        value.ed += delta;
+        value.st = shifted(value.st);
+        value.ed = shifted(value.ed);
     };
     const shiftFlow = (flowPage: IDocumentSkeletonPage | IDocumentSkeletonPagePatch) => {
         shiftRange(flowPage);
@@ -314,9 +315,9 @@ export function shiftPageCharacterOffsets(page: IDocumentSkeletonPage | IDocumen
                 shiftRange(column);
                 for (const line of column.lines) {
                     shiftRange(line);
-                    line.paragraphIndex += delta;
+                    line.paragraphIndex = shifted(line.paragraphIndex);
                     if (line.bullet != null) {
-                        line.bullet.startIndexItem += delta;
+                        line.bullet.startIndexItem = shifted(line.bullet.startIndexItem);
                     }
                     for (const divide of line.divides) {
                         shiftRange(divide);

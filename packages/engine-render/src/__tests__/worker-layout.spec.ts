@@ -37,6 +37,7 @@ import {
     SectionType,
     SpacingRule,
     TableAlignmentType,
+    TableLayoutType,
     TableRowHeightRule,
     TableSizeType,
     TableTextWrapType,
@@ -436,11 +437,12 @@ describe('worker document layout session', () => {
         }
     });
 
-    it('resumes a bookmarked heading at the start of a new page', () => {
+    it.each([false, true])('resumes a bookmarked heading with an unchanged adjacent field (%s)', (withField) => {
         mockWorkerCanvas();
         const create = (heading: string) => {
             const bookmark = `\u001F${heading}\u001E`;
-            const lines = ['First', 'Second', 'Third', bookmark, 'Page \u001F3\u001E'];
+            const captionNumber = withField ? ' \u001F33\u001E' : '';
+            const lines = ['First', 'Second', 'Third', bookmark + captionNumber, 'Page \u001F3\u001E'];
             const dataStream = `${lines.join('\r')}\r\n`;
             const start = dataStream.indexOf(bookmark);
             let end = -1;
@@ -457,14 +459,22 @@ describe('worker document layout session', () => {
                     sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'body' }],
                     customRanges: [
                         { rangeId: 'bookmark', rangeType: CustomRangeType.BOOKMARK, startIndex: start, endIndex: start + bookmark.length - 1 },
+                        ...(withField
+                            ? [{
+                                rangeId: 'caption',
+                                rangeType: CustomRangeType.FIELD,
+                                startIndex: start + bookmark.length + 1,
+                                endIndex: start + bookmark.length + 4,
+                            }]
+                            : []),
                         { rangeId: 'page', rangeType: CustomRangeType.FIELD, startIndex: fieldStart, endIndex: fieldStart + 2 },
                     ],
                 },
             });
             const registration = registerDocumentReferenceLayoutResolver(bed.dataModel, {
                 hasReferences: () => true,
-                project: (doc) => doc.body!.dataStream.includes('\u001F3')
-                    ? { ...doc, body: { ...doc.body!, dataStream: doc.body!.dataStream.replace('\u001F3', '\u001F4') } }
+                project: (doc) => doc.body!.dataStream.includes('Page \u001F3')
+                    ? { ...doc, body: { ...doc.body!, dataStream: doc.body!.dataStream.replace('Page \u001F3', 'Page \u001F4') } }
                     : undefined,
             });
             return { ...bed, registration };
@@ -496,6 +506,79 @@ describe('worker document layout session', () => {
             after.registration.dispose();
             cold.dispose();
             warm.dispose();
+        }
+    });
+
+    it('publishes the edited row of a continued fixed-grid table before processing later pages', () => {
+        mockWorkerCanvas();
+        const create = (insert: string) => {
+            const t = DataStreamTreeTokenType;
+            const rows = Array.from({ length: 14 }, (_, i) =>
+                `${t.TABLE_ROW_START + t.TABLE_CELL_START + (i === 8 ? `Tar${insert}get` : 'Cell')
+                }\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`);
+            const table = t.TABLE_START + rows.join('') + t.TABLE_END;
+            const dataStream = `Cover\r${table}\rEnd\r\n`;
+            return createParagraphLayoutTestBed('', {
+                documentStyle: {
+                    documentFlavor: DocumentFlavor.TRADITIONAL,
+                    pageSize: { width: 180, height: 170 },
+                    marginLeft: 10,
+                    marginRight: 10,
+                    marginTop: 10,
+                    marginBottom: 10,
+                },
+                body: {
+                    dataStream,
+                    paragraphs: [...dataStream.matchAll(/\r/g)].map((m, i) => ({ startIndex: m.index, paragraphId: `p${i}` })),
+                    sectionBreaks: [...dataStream.matchAll(/\n/g)].map((m, i) => ({ startIndex: m.index, sectionId: `s${i}` })),
+                    tables: [{ tableId: 'table', startIndex: 6, endIndex: 5 + table.length }],
+                },
+                tableSource: {
+                    table: {
+                        tableId: 'table',
+                        layout: TableLayoutType.FIXED,
+                        textWrap: TableTextWrapType.NONE,
+                        align: TableAlignmentType.START,
+                        indent: { v: 0 },
+                        size: { type: TableSizeType.SPECIFIED, width: { v: 120 } },
+                        tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 120 } } }],
+                        tableRows: rows.map(() => ({ trHeight: { hRule: TableRowHeightRule.AT_LEAST, val: { v: 30 } }, tableCells: [{}] })),
+                    },
+                },
+            });
+        };
+        const before = create('');
+        const after = create('X');
+        const warm = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
+        const cold = DocumentSkeleton.create(after.viewModel, after.injector.get(LocaleService));
+        try {
+            warm.calculate();
+            cold.calculate();
+            const anchor = before.dataModel.getBody()!.dataStream.indexOf('Target') + 3;
+            const pages = warm.getSkeletonData()!.pages;
+            const index = pages.findIndex((page) => [...page.skeTables.values()].some(
+                (table) => table.rows.some((row) => row.cells.some((cell) => cell.st < anchor && anchor < cell.ed))
+            ));
+            expect(index).toBeGreaterThan(0);
+            const original = normalizeSkeleton(pages[index]);
+            before.viewModel.reset(after.dataModel);
+            const generation = warm.startIncrementalLayout({
+                reason: 'edit',
+                anchor,
+                priorityAnchor: anchor + 1,
+                invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 1 },
+                reuseUnaffectedTail: false,
+            });
+            let progress = warm.stepIncrementalLayout(generation, 0, 1);
+            expect(progress.didPublishAnchor).toBe(true);
+            expect(normalizeSkeleton(warm.getSkeletonData()!.pages[index])).toEqual(normalizeSkeleton(cold.getSkeletonData()!.pages[index]));
+            expect(normalizeSkeleton(pages[index])).toEqual(original);
+            for (let i = 0; i < 200 && !progress.complete; i++) progress = warm.stepIncrementalLayout(generation, 50);
+            expect(progress.complete).toBe(true);
+            expect(normalizeSkeleton(warm.getSkeletonData()!.pages)).toEqual(normalizeSkeleton(cold.getSkeletonData()!.pages));
+        } finally {
+            warm.dispose();
+            cold.dispose();
         }
     });
 
