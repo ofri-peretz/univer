@@ -4262,7 +4262,7 @@ describe('documents render', () => {
     it('paints a floating nested table that reaches the viewport from an offscreen cell', () => {
         const { documents, viewport, firstTable, secondTable, dispose } = createTableViewportFixture(undefined, 'bottom', false, DocumentFlavor.TRADITIONAL);
         try {
-            expect(secondTable.top).toBeGreaterThan(viewport.height);
+            expect(secondTable.top).toBeGreaterThan(viewport.height ?? 0);
             const floating = {
                 ...firstTable,
                 tableId: 'floating',
