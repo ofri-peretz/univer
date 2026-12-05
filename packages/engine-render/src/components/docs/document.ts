@@ -188,7 +188,7 @@ function getSpacedTableFrame(table: IDocumentSkeletonTable) {
     };
 }
 
-function getTablePaintExtent(table: IDocumentSkeletonTable): ITablePaintExtent | null {
+function getTablePaintExtent(table: IDocumentSkeletonTable, traditional: boolean): ITablePaintExtent | null {
     let top = 0;
     let bottom = table.height;
     let maxBorderWidth = 1;
@@ -197,6 +197,10 @@ function getTablePaintExtent(table: IDocumentSkeletonTable): ITablePaintExtent |
         // A merged cell can extend past the row that owns its content and borders.
         top = Math.min(top, row.top);
         for (const cell of row.cells) {
+            // A floating nested table is painted outside its cell clip in paginated documents.
+            if (traditional && cell.skeTables.size && [...cell.skeTables.values()].some((nested) => nested.tableSource.textWrap === TableTextWrapType.WRAP)) {
+                return null;
+            }
             if (!shouldClipNestedPageContent(cell) || ![cell.pageHeight, cell.pageWidth].every(Number.isFinite) ||
                 cell.pageHeight < 0 || cell.pageWidth < 0) {
                 return null;
@@ -635,7 +639,7 @@ export class Documents extends DocComponent {
             extension.clearCache();
         }
 
-        const canClipTables = isContinuousLayout && !this._glyphPaintSink && viewportRenderClips.has(ctx);
+        const canClipTables = (isContinuousLayout || isTraditionalLayout) && ctx.__mode !== 'printing' && !this._glyphPaintSink && viewportRenderClips.has(ctx);
         let extensionTablePaintRanges: readonly [number, number][] | null | undefined;
         const backgroundExtension = extensions.find((e) => e.uKey === 'DefaultDocsBackgroundExtension');
         const preTextBackgroundExtensions = extensions.filter((e) => e.type === DOCS_EXTENSION_TYPE.BACKGROUND);
@@ -972,7 +976,7 @@ export class Documents extends DocComponent {
             const [, table] = entry;
             let extent = extents.get(table);
             if (extent === undefined) {
-                extent = getTablePaintExtent(table);
+                extent = getTablePaintExtent(table, this._getDocumentFlavor() === DocumentFlavor.TRADITIONAL);
                 extents.set(table, extent);
             }
             const tableY = originY + table.top;

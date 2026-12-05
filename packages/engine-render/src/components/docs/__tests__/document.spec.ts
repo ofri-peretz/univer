@@ -44,7 +44,7 @@ import {
     WrapStrategy,
 } from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IDocumentSkeletonGlyph } from '../../../basics/i-document-skeleton-cached';
+import type { IDocumentSkeletonGlyph, IDocumentSkeletonPage, IDocumentSkeletonTable } from '../../../basics/i-document-skeleton-cached';
 import type { IExtensionConfig } from '../../extension';
 import type { IDocumentRenderBounds } from '../doc-component';
 import { setupRenderTestEnv } from '../../../__tests__/render-test-utils';
@@ -3878,7 +3878,7 @@ describe('documents render', () => {
         documents.dispose();
     });
 
-    function createContinuousTableFixture(frameOwner?: 'table' | 'row', frameEdge: 'top' | 'bottom' = 'bottom', includeThirdTable = false) {
+    function createTableViewportFixture(frameOwner?: 'table' | 'row', frameEdge: 'top' | 'bottom' = 'bottom', includeThirdTable = false, flavor = DocumentFlavor.MODERN) {
         const T = DataStreamTreeTokenType;
         const wrapTable = (text: string) => `${T.TABLE_START}${T.TABLE_ROW_START}${T.TABLE_CELL_START}${text}\r\n${T.TABLE_CELL_END}${T.TABLE_ROW_END}${T.TABLE_END}`;
         const gap = 'gap\r'.repeat(70);
@@ -3921,12 +3921,19 @@ describe('documents render', () => {
         const bed = createParagraphLayoutTestBed('', {
             body: {
                 dataStream,
-                paragraphs: [...dataStream.matchAll(/\r/g)].map((match, index) => ({ startIndex: match.index!, paragraphId: `p-${index}` })),
+                paragraphs: [...dataStream.matchAll(/\r/g)].map((match, index) => ({
+                    startIndex: match.index!,
+                    paragraphId: `p-${index}`,
+                    paragraphStyle: { spacingRule: SpacingRule.EXACT, lineSpacing: 16 },
+                })),
                 sectionBreaks: [...dataStream.matchAll(/\n/g)].map((match, index) => ({ startIndex: match.index!, sectionId: `s-${index}` })),
                 tables,
             },
             tableSource,
-            documentStyle: { documentFlavor: DocumentFlavor.MODERN },
+            documentStyle: {
+                documentFlavor: flavor,
+                ...(flavor === DocumentFlavor.TRADITIONAL ? { pageSize: { width: 500, height: 6000 }, marginTop: 0, marginBottom: 0 } : {}),
+            },
         });
         const skeleton = DocumentSkeleton.create(bed.viewModel, bed.ctx.docsConfig.localeService);
         skeleton.calculate();
@@ -4056,7 +4063,7 @@ describe('documents render', () => {
     });
 
     it('uses the actual Canvas clip despite stale viewport bounds and preserves border overflow', () => {
-        const { documents, viewport, page, firstTable, secondTable, bottomBorder, dispose } = createContinuousTableFixture();
+        const { documents, viewport, page, firstTable, secondTable, bottomBorder, dispose } = createTableViewportFixture();
         const ctx = canvas.getContext();
         const text = vi.spyOn(ctx, 'fillText');
         try {
@@ -4089,7 +4096,7 @@ describe('documents render', () => {
     });
 
     it.each(['table', 'row'] as const)('draws a thick %s frame that reaches a zoomed viewport', (frameOwner) => {
-        const { documents, viewport, page, firstTable, frameBorder, dispose } = createContinuousTableFixture(frameOwner);
+        const { documents, viewport, page, firstTable, frameBorder, dispose } = createTableViewportFixture(frameOwner);
         try {
             scene.transformByState({ scaleX: 0.5, scaleY: 0.5 });
             const ctx = canvas.getContext();
@@ -4109,7 +4116,7 @@ describe('documents render', () => {
     });
 
     it('draws the top frame past the table bottom at 200% zoom', () => {
-        const { documents, viewport, page, firstTable, frameBorder, dispose } = createContinuousTableFixture('table', 'top');
+        const { documents, viewport, page, firstTable, frameBorder, dispose } = createTableViewportFixture('table', 'top');
         try {
             scene.transformByState({ scaleX: 2, scaleY: 2 });
             const ctx = canvas.getContext();
@@ -4135,7 +4142,7 @@ describe('documents render', () => {
     });
 
     it('delivers clipped table glyphs to independently registered extensions', () => {
-        const { documents, viewport, dispose } = createContinuousTableFixture();
+        const { documents, viewport, dispose } = createTableViewportFixture();
         const text: string[] = [];
         class TableGlyphExtension extends docExtension {
             override uKey = 'TableGlyphExtension';
@@ -4158,7 +4165,7 @@ describe('documents render', () => {
     });
 
     it('preserves the visible text border when an intervening table is clipped', () => {
-        const { documents, viewport, page, dispose } = createContinuousTableFixture(undefined, 'bottom', true);
+        const { documents, viewport, page, dispose } = createTableViewportFixture(undefined, 'bottom', true);
         const tables = [...page.skeTables.values()];
         const blue = { s: BorderStyleTypes.MEDIUM_DASHED, cl: { rgb: '#2244ee' } };
         const red = { s: BorderStyleTypes.THIN, cl: { rgb: '#cc2222' } };
@@ -4207,8 +4214,8 @@ describe('documents render', () => {
         }
     });
 
-    it('draws declared offscreen table glyphs while skipping ordinary offscreen tables on a jump and return', () => {
-        const { documents, viewport, page, secondTable, dispose } = createContinuousTableFixture(undefined, 'bottom', true);
+    it.each([DocumentFlavor.MODERN, DocumentFlavor.TRADITIONAL])('draws declared offscreen table glyphs on a jump and return in %s', (flavor) => {
+        const { injector, documents, viewport, page, secondTable, dispose } = createTableViewportFixture(undefined, 'bottom', true, flavor);
         const thirdTable = [...page.skeTables.values()][2];
         const text: string[] = [];
         let hasKnownRanges = true;
@@ -4231,7 +4238,7 @@ describe('documents render', () => {
                 }
             }
         }
-        const injector = new Injector([[ScopedTableExtension]]);
+        injector.add([ScopedTableExtension]);
         const registration = documents.register(injector.get(ScopedTableExtension));
         const renderAt = (scrollY: number) => {
             text.length = 0;
@@ -4248,13 +4255,33 @@ describe('documents render', () => {
             expect(renderAt(0)).toBe('ABC');
         } finally {
             registration.dispose();
-            injector.dispose();
+            dispose();
+        }
+    });
+
+    it('paints a floating nested table that reaches the viewport from an offscreen cell', () => {
+        const { documents, viewport, firstTable, secondTable, dispose } = createTableViewportFixture(undefined, 'bottom', false, DocumentFlavor.TRADITIONAL);
+        try {
+            expect(secondTable.top).toBeGreaterThan(viewport.height);
+            const floating = {
+                ...firstTable,
+                tableId: 'floating',
+                tableSource: { ...firstTable.tableSource, tableId: 'floating', textWrap: TableTextWrapType.WRAP },
+                top: -secondTable.top,
+            };
+            secondTable.rows[0].cells[0].skeTables.set(floating.tableId, floating);
+            const paint = vi.spyOn(documents as unknown as {
+                _drawTable: (ctx: UniverRenderingContext, page: IDocumentSkeletonPage, tables: Iterable<[string, IDocumentSkeletonTable]>) => void;
+            }, '_drawTable');
+            viewport.render(canvas.getContext(), [documents]);
+            expect(paint.mock.calls.some(([, , tables]) => [...tables].some(([, table]) => table === floating))).toBe(true);
+        } finally {
             dispose();
         }
     });
 
     it.each([true, false])('keeps offscreen formula glyphs with declared or legacy range dependencies (declared %s)', (declared) => {
-        const { injector, documents, viewport, page, secondTable, dispose } = createContinuousTableFixture(undefined, 'bottom', true);
+        const { injector, documents, viewport, page, secondTable, dispose } = createTableViewportFixture(undefined, 'bottom', true);
         const formulaTable = [...page.skeTables.values()][2];
         const [paragraph] = formulaTable.rows[0].cells[0].sections[0].columns[0].lines;
         const formulaRange = {
