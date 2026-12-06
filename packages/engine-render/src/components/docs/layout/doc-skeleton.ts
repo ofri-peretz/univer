@@ -5336,6 +5336,21 @@ export class DocumentSkeleton extends Skeleton {
         return hit;
     }
 
+    private _canHitTestPage(page: Nullable<IDocumentSkeletonPage>, pageIndex: number): boolean {
+        if (page?.isLayoutPlaceholder || page?.isMaterializationPlaceholder) return false;
+        const layout = this._activeLayout;
+        if (!page) return layout == null && this._externalLayoutProgress == null;
+        if (layout?.mode !== 'paginated' || layout.reason !== 'edit' || layout.complete || layout.anchorPublished ||
+            pageIndex < layout.stablePageCount) {
+            return true;
+        }
+
+        // A table can rewind the checkpoint across intact pages. Later keys may supersede
+        // the generation, so a new pointer can only use geometry before the earliest edit.
+        const firstEdit = Math.min(this._pendingInvalidationAnchor ?? 0, layout.invalidation?.oldStart ?? 0);
+        return page.ed < firstEdit;
+    }
+
     private _findNodeByCoord(
         coord: Vector2,
         pageLayoutType: PageLayoutType,
@@ -5357,25 +5372,7 @@ export class DocumentSkeleton extends Skeleton {
 
         const { pages, skeHeaders, skeFooters } = skeletonData;
         const { editArea, page: targetPage, pageNumber } = this.findEditAreaByCoord(coord, pageLayoutType, pageMarginLeft, pageMarginTop);
-        // Placeholder pages have no current caret geometry. Do not let nearest-
-        // glyph fallback resolve their clicks against an adjacent editable page.
-        if (targetPage?.isLayoutPlaceholder || targetPage?.isMaterializationPlaceholder) {
-            return null;
-        }
-        const layout = this._activeLayout;
-        if (targetPage == null && (layout != null || this._externalLayoutProgress != null)) {
-            return null;
-        }
-        // Before Main publishes the edited page, retained geometry is only a
-        // visual preview. Only its unaffected prefix still accepts new pointers;
-        // ongoing native input continues through the logical selection instead.
-        if (layout?.mode === 'paginated' && layout.reason === 'edit' && !layout.complete && !layout.anchorPublished &&
-            pageNumber >= layout.stablePageCount) {
-            // A table can rewind the layout checkpoint across intact pages. Keep the earliest
-            // pending mutation as the boundary, even when another key supersedes its generation.
-            const firstEdit = Math.min(this._pendingInvalidationAnchor ?? 0, layout.invalidation?.oldStart ?? 0);
-            if (!targetPage || targetPage.ed >= firstEdit) return null;
-        }
+        if (!this._canHitTestPage(targetPage, pageNumber)) return null;
         const pageLength = pages.length;
 
         this._findLiquid.reset();
@@ -6595,6 +6592,40 @@ export class DocumentSkeleton extends Skeleton {
         return false;
     }
 
+    private _canReplayTablePageBlock(state: IIncrementalLayoutState, block: DataStreamTreeNode | undefined): boolean {
+        if (state.replayTablePageSection == null) return true;
+        if (state.sectionIndex !== state.replayTablePageSection || !block || !state.invalidation || state.ctx.isDirty) return false;
+        if (block.blocks.length || block.children.some((child) => child.nodeType !== DataStreamTreeNodeType.TABLE)) return false;
+
+        const startIndex = block.children[0]?.startIndex ?? block.startIndex;
+        return !hasNoteReferenceInRange(state.ctx, startIndex, block.endIndex) && canShapeParagraphFields(
+            state.ctx.viewModel.getBody(),
+            this._referenceLayoutSnapshot?.body,
+            { startIndex, endIndex: block.endIndex },
+            state.invalidation
+        );
+    }
+
+    private _finishInteractionParagraph(state: IIncrementalLayoutState, paragraph: DataStreamTreeNode | undefined, sectionComplete: boolean): boolean {
+        const tail = state.interactionPageTail;
+        if (!state.ctx.isDirty && paragraph && this._tryReuseInteractionPageTail(state, paragraph)) return true;
+
+        if (tail?.projectedParagraphOnly) {
+            const { previousPage } = tail;
+            if (!paragraph || paragraph.endIndex !== tail.anchorEnd || hasNoteReferenceInRange(state.ctx, paragraph.startIndex, paragraph.endIndex) ||
+                !previousPage.skeTables.size || previousPage.skeDrawings.size || previousPage.verticalAlign) {
+                this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
+                return true;
+            }
+            state.replayTablePageSection = state.sectionIndex;
+        }
+        if (state.replayTablePageSection != null && (sectionComplete || state.ctx.isDirty)) {
+            this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
+            return true;
+        }
+        return false;
+    }
+
     private _advanceIncrementalLayout(state: IIncrementalLayoutState): void {
         if (state.fieldRefresh) {
             state.fieldRefresh.next();
@@ -6662,16 +6693,9 @@ export class DocumentSkeleton extends Skeleton {
                 return;
             }
         }
-        if (state.replayTablePageSection != null) {
-            const block = sections[state.sectionIndex]?.children[state.paragraphIndex];
-            const start = block?.children[0]?.startIndex ?? block?.startIndex;
-            if (state.sectionIndex !== state.replayTablePageSection || !block || start == null || !state.invalidation ||
-                block.blocks.length || block.children.some((child) => child.nodeType !== DataStreamTreeNodeType.TABLE) ||
-                ctx.isDirty || hasNoteReferenceInRange(ctx, start, block.endIndex) ||
-                !canShapeParagraphFields(ctx.viewModel.getBody(), this._referenceLayoutSnapshot?.body, { startIndex: start, endIndex: block.endIndex }, state.invalidation)) {
-                this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
-                return;
-            }
+        if (!this._canReplayTablePageBlock(state, sections[state.sectionIndex]?.children[state.paragraphIndex])) {
+            this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
+            return;
         }
         if (state.sectionIndex >= sections.length) {
             this._finishIncrementalLayout(state);
@@ -6818,24 +6842,7 @@ export class DocumentSkeleton extends Skeleton {
             this._continuousBreaks.set(ctx.skeleton, breaks);
         }
 
-        const interactionTail = state.interactionPageTail;
-        if (!ctx.isDirty && paragraphNode != null && this._tryReuseInteractionPageTail(state, paragraphNode)) {
-            return;
-        }
-        if (interactionTail?.projectedParagraphOnly) {
-            if (!ctx.isDirty && !result.complete && paragraphNode?.endIndex === interactionTail.anchorEnd &&
-                !hasNoteReferenceInRange(ctx, paragraphNode.startIndex, paragraphNode.endIndex) && interactionTail.previousPage.skeTables.size &&
-                !interactionTail.previousPage.skeDrawings.size && !interactionTail.previousPage.verticalAlign) {
-                state.replayTablePageSection = state.sectionIndex;
-            } else {
-                this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
-                return;
-            }
-        }
-        if (state.replayTablePageSection != null && (result.complete || ctx.isDirty)) {
-            this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
-            return;
-        }
+        if (this._finishInteractionParagraph(state, paragraphNode, result.complete)) return;
         if (state.continuousInteraction && (ctx.isDirty || ctx.skeleton.pages.length !== 1 || result.complete ||
             curSkeletonPage.skeTables.size || curSkeletonPage.skeDrawings.size)) {
             this._restartPagination(state, this._prepareLayoutContext(this._fieldInputs));
