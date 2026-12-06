@@ -50,6 +50,8 @@ import { memoryUsage, stdout } from 'node:process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IDocumentSkeletonPage, IDocumentSkeletonTable } from '../basics/i-document-skeleton-cached';
 import type { IDocumentLayoutProgress } from '../components/docs/layout/document-layout-types';
+import { PageLayoutType } from '../basics/i-document-skeleton-cached';
+import { Vector2 } from '../basics/vector2';
 import { registerDocumentReferenceLayoutResolver } from '../components/docs/document-reference-layout';
 import { registerDocumentHeaderFooterReferenceResolver } from '../components/docs/header-footer-reference';
 import { createParagraphLayoutTestBed } from '../components/docs/layout/block/paragraph/__tests__/create-paragraph-layout-test-bed';
@@ -505,6 +507,134 @@ describe('worker document layout session', () => {
             before.registration.dispose();
             after.registration.dispose();
             cold.dispose();
+            warm.dispose();
+        }
+    });
+
+    it('accepts a pointer before the first pending edit while the edited page awaits publication', () => {
+        mockWorkerCanvas();
+        const text = 'Before\rPage \u001F1\u001E\r\n';
+        const at = text.indexOf('1');
+        const bed = createParagraphLayoutTestBed('', {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+            body: {
+                dataStream: text,
+                paragraphs: [
+                    { startIndex: 6, paragraphId: 'before' },
+                    { startIndex: text.length - 2, paragraphId: 'field', paragraphStyle: { pageBreakBefore: BooleanNumber.TRUE } },
+                ],
+                sectionBreaks: [{ startIndex: text.length - 1, sectionId: 'body' }],
+                customRanges: [{ rangeId: 'field', rangeType: CustomRangeType.FIELD, startIndex: at - 1, endIndex: at + 1 }],
+            },
+        });
+        const resolver = registerDocumentReferenceLayoutResolver(bed.dataModel, {
+            hasReferences: () => true,
+            project: (doc) => doc.body!.dataStream === text
+                ? { ...doc, body: { ...doc.body!, dataStream: text.replace('1', '2') } }
+                : undefined,
+        });
+        const skeleton = DocumentSkeleton.create(bed.viewModel, bed.injector.get(LocaleService));
+        try {
+            skeleton.calculate();
+            const [first, second] = skeleton.getSkeletonData()!.pages;
+            const hit = (x: number, y: number) => skeleton.findNodeByCoord(Vector2.FromArray([x, y]), PageLayoutType.VERTICAL, 0, 0);
+            const firstX = first.marginLeft + 1;
+            const firstY = first.marginTop + 2;
+            const secondY = first.pageHeight + second.marginTop + 2;
+            expect(hit(firstX, firstY)?.node.content).toBe('B');
+            expect(hit(second.marginLeft + 1, secondY)).toBeTruthy();
+            skeleton.startIncrementalLayout({
+                reason: 'edit',
+                anchor: at,
+                priorityAnchor: at + 1,
+                reuseUnaffectedTail: false,
+                invalidation: { oldStart: at, oldEnd: at + 1, newEnd: at + 1 },
+            });
+            expect(skeleton.getLayoutProgress()!.anchorReady).toBe(false);
+            expect(hit(firstX, firstY)?.node.content).toBe('B');
+            expect(hit(second.marginLeft + 1, secondY)).toBeNull();
+        } finally {
+            resolver.dispose();
+            skeleton.dispose();
+        }
+    });
+
+    it('publishes successive compositions at a paragraph end beside an inline table', () => {
+        mockWorkerCanvas();
+        const create = (word: string) => {
+            const t = DataStreamTreeTokenType;
+            const row = `${t.TABLE_ROW_START}${t.TABLE_CELL_START}Cell\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`;
+            const table = t.TABLE_START + row.repeat(5) + t.TABLE_END;
+            const text = `Result structure.${word}`;
+            const dataStream = `Cover\rHeading\r${text}\r${table}\r${'Following paragraph.\r'.repeat(16)}\n`;
+            const startIndex = dataStream.indexOf(table);
+            return createParagraphLayoutTestBed('', {
+                documentStyle: {
+                    documentFlavor: DocumentFlavor.TRADITIONAL,
+                    pageSize: { width: 155, height: 125 },
+                    marginLeft: 10,
+                    marginRight: 10,
+                    marginTop: 10,
+                    marginBottom: 10,
+                },
+                body: {
+                    dataStream,
+                    paragraphs: [...dataStream.matchAll(/\r/g)].map((m, i) => ({
+                        startIndex: m.index,
+                        paragraphId: `p${i}`,
+                        paragraphStyle: i === 1 ? { pageBreakBefore: BooleanNumber.TRUE } : undefined,
+                    })),
+                    sectionBreaks: [...dataStream.matchAll(/\n/g)].map((m, i) => ({ startIndex: m.index, sectionId: `s${i}` })),
+                    tables: [{ tableId: 'table', startIndex, endIndex: startIndex + table.length - 1 }],
+                },
+                tableSource: { table: {
+                    tableId: 'table',
+                    layout: TableLayoutType.FIXED,
+                    textWrap: TableTextWrapType.NONE,
+                    align: TableAlignmentType.START,
+                    indent: { v: 0 },
+                    size: { type: TableSizeType.SPECIFIED, width: { v: 45 } },
+                    tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 45 } } }],
+                    tableRows: Array.from({ length: 5 }, () => ({
+                        trHeight: { hRule: TableRowHeightRule.AT_LEAST, val: { v: 15 } },
+                        tableCells: [{}],
+                    })),
+                } },
+            });
+        };
+        const initial = create('');
+        const warm = DocumentSkeleton.create(initial.viewModel, initial.injector.get(LocaleService));
+        try {
+            warm.calculate();
+            const at = initial.dataModel.getBody()!.dataStream.indexOf('.\r') + 1;
+            let previous = '';
+            for (const [prefix, input] of [['', 'zhongguo'], ['', '中国'], ['中国', 'ceshi'], ['中国', '测试']]) {
+                const text = prefix + input;
+                const next = create(text);
+                const cold = DocumentSkeleton.create(next.viewModel, next.injector.get(LocaleService));
+                try {
+                    cold.calculate();
+                    initial.viewModel.reset(next.dataModel);
+                    const generation = warm.startIncrementalLayout({
+                        reason: 'edit',
+                        anchor: at + prefix.length,
+                        priorityAnchor: at + text.length,
+                        invalidation: { oldStart: at + prefix.length, oldEnd: at + previous.length, newEnd: at + text.length },
+                        reuseUnaffectedTail: false,
+                    });
+                    expect(warm.getLayoutProgress()!.laidOutThrough).toBe(at - 'Result structure.'.length - 1);
+                    let progress = warm.stepIncrementalLayout(generation, 0, 1);
+                    for (let i = 0; i < 60 && !progress.anchorReady; i++) progress = warm.stepIncrementalLayout(generation, 0, 1);
+                    expect(progress.anchorReady).toBe(true);
+                    const page = cold.getSkeletonData()!.pages.findIndex((p) => p.st <= at && p.ed >= at);
+                    expect(page).toBeGreaterThan(0);
+                    expect(normalizeSkeleton(warm.getSkeletonData()!.pages[page])).toEqual(normalizeSkeleton(cold.getSkeletonData()!.pages[page]));
+                } finally {
+                    cold.dispose();
+                }
+                previous = text;
+            }
+        } finally {
             warm.dispose();
         }
     });
