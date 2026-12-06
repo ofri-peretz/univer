@@ -743,7 +743,8 @@ function refitInteractionTablePage(
     entry: ITopLevelBlockEntry,
     blocks: ITopLevelBlockEntry[],
     edit: IDocumentLayoutInvalidation,
-    config: ISectionBreakConfig
+    config: ISectionBreakConfig,
+    createReplayContext: () => ILayoutContext
 ): IDocumentSkeletonPage | undefined {
     const node = entry.block.children[0];
     const body = ctx.viewModel.getBody();
@@ -757,7 +758,7 @@ function refitInteractionTablePage(
 
     const source = [...previous.skeTables.values()].find((table) =>
         table.tableSource.tableId === ctx.viewModel.getTableByStartIndex(node.startIndex)?.tableSource.tableId);
-    const row = source?.rows.find((candidate) => candidate.cells.some((cell) => cell.st < edit.oldStart && edit.oldEnd <= cell.ed));
+    const row = source?.rows.find((candidate) => candidate.cells.some((cell) => cell.st <= edit.oldStart && edit.oldEnd <= cell.ed));
     if (!source || !row || row.isRepeatRow || source.tableSource.layout !== TableLayoutType.FIXED ||
         source.tableSource.tableRows.some((r) => r.repeatHeaderRow || r.tableCells.some((c) => (c.rowSpan ?? 1) !== 1)) ||
         [...previous.skeTables.values()].some((table) => table.tableSource.textWrap !== TableTextWrapType.NONE)) {
@@ -768,7 +769,9 @@ function refitInteractionTablePage(
     const rowNode = node.children[row.index];
     if (!rowNode || row.cells.length !== rowNode.children.length || row.cells.some((cell, i) => {
         const current = rowNode.children[i];
-        return mapPreviousOffsetToCurrent(cell.st, edit) !== current.startIndex + 1 ||
+        // Text inserted at the first editable position follows the cell's opening delimiter.
+        const start = cell.st === edit.oldStart ? cell.st : mapPreviousOffsetToCurrent(cell.st, edit);
+        return start !== current.startIndex + 1 ||
             mapPreviousOffsetToCurrent(cell.ed, edit) !== current.endIndex - 1 ||
             cell.skeTables.size || cell.skeDrawings.size || cell.skeColumnGroups.size ||
             cell.sections.some((s) => s.columns.some((c) => c.lines.some((line) => line.bullet)));
@@ -793,7 +796,7 @@ function refitInteractionTablePage(
     table.rows[index] = measured;
     const growth = measured.height - row.height;
     if (isSameLayoutMetric(growth, 0)) return page;
-    return refitFollowingTableFlow(ctx, page, table, index, node, blocks, growth, config);
+    return refitFollowingTableFlow(ctx, page, table, index, node, blocks, growth, config, createReplayContext);
 }
 
 function refitFollowingTableFlow(
@@ -804,7 +807,8 @@ function refitFollowingTableFlow(
     node: DataStreamTreeNode,
     blocks: ITopLevelBlockEntry[],
     growth: number,
-    config: ISectionBreakConfig
+    config: ISectionBreakConfig,
+    createReplayContext: () => ILayoutContext
 ): IDocumentSkeletonPage | undefined {
     const capacity = page.pageHeight - page.marginTop - page.marginBottom;
     if (table.top + table.height + growth > capacity || table.rows.at(-1)?.index !== node.children.length - 1) return;
@@ -818,28 +822,117 @@ function refitFollowingTableFlow(
     // A changed row moves subsequent inline tables. Only the table at the physical
     // page break needs its split recomputed; its cells may themselves span the break.
     const last = [...page.skeTables.values()].find((t) => t.ed === page.ed);
-    if (!last || last === table || last.tableId !== getTableSliceId(last.tableSource.tableId, 0) ||
-        !isSameLayoutMetric(last.top, section.top + (column.height ?? 0))) {
-        return;
-    }
+    const endsInFirstSlice = last && last !== table && last.tableId === getTableSliceId(last.tableSource.tableId, 0) &&
+        isSameLayoutMetric(last.top, section.top + (column.height ?? 0));
     for (const later of page.skeTables.values()) {
         if (later.st > table.ed) later.top += growth;
     }
-    const trailing = blocks.find(({ block }) => block.children[0]?.nodeType === DataStreamTreeNodeType.TABLE &&
-        block.children[0].startIndex === last.st)?.block.children[0];
-    if (!trailing || trailing.nodeType !== DataStreamTreeNodeType.TABLE ||
-        trailing.children.some((r) => r.children.some((c) => c.children[0]?.children.some((p) => p.children.length || p.blocks.length)))) {
+    if (endsInFirstSlice) {
+        const trailing = blocks.find(({ block }) => block.children[0]?.nodeType === DataStreamTreeNodeType.TABLE &&
+            block.children[0].startIndex === last.st)?.block.children[0];
+        if (!trailing || trailing.children.some((r) => r.children.some((c) => c.children[0]?.children.some((p) => p.children.length || p.blocks.length)))) return;
+        const end = measureFirstTableSlice(ctx, page, trailing, config, capacity - last.top, last);
+        if (end) {
+            end.top = last.top;
+            end.parent = page;
+            page.skeTables.set(end.tableId, end);
+            page.ed = end.ed;
+            column.height = (column.height ?? 0) + growth;
+            section.height += growth;
+            page.height += growth;
+            return page;
+        }
+    }
+    if (growth > 0) return refitGrowingTablePage(createReplayContext(), page, node, config);
+}
+
+// Growing a row can push a complete table, its first fragment, or just a paragraph
+// mark onto the next page. Reuse the fitting prefix and paginate the boundary with
+// the normal section and table layout. A growing row cannot pull in unseen blocks.
+function refitGrowingTablePage(
+    ctx: ILayoutContext,
+    page: IDocumentSkeletonPage,
+    node: DataStreamTreeNode,
+    config: ISectionBreakConfig
+): IDocumentSkeletonPage | undefined {
+    const owner = node.parent;
+    const sectionNode = owner?.parent;
+    if (!owner || !sectionNode) return;
+    const section = page.sections[0];
+    const column = section.columns[0];
+    const capacity = page.pageHeight - page.marginTop - page.marginBottom;
+    const previousEnd = page.ed;
+    const tables = new Map([...page.skeTables.values()].map((value) => [value.st, value]));
+    const lastLines = new Map(column.lines.map((line, index) => [line.paragraphIndex, index]));
+    const ownerIndex = sectionNode.children.indexOf(owner);
+    let resumeIndex = ownerIndex;
+    let lastLineIndex = lastLines.get(owner.endIndex);
+    if (ownerIndex < 0 || lastLineIndex == null) return;
+    // A complete blank separator between inline tables can seed the next paragraph.
+    for (let i = ownerIndex + 1; i < sectionNode.children.length; i++) {
+        const block = sectionNode.children[i];
+        if (block.endIndex >= previousEnd) break;
+        const next = lastLines.get(block.endIndex);
+        if (next == null || section.top + column.lines[next].top + column.lines[next].lineHeight >= capacity) break;
+        if (block.children.length === 0 && block.content === '\r' && column.lines[next].ed === block.endIndex) {
+            resumeIndex = i;
+            lastLineIndex = next;
+        }
+    }
+
+    const retainedEnd = sectionNode.children[resumeIndex].endIndex;
+    const snapshot = ctx.viewModel.getSnapshot();
+    const paragraph = ctx.viewModel.getParagraph(retainedEnd);
+    const style = resolveDocumentParagraphStyle(snapshot.documentStyle, paragraph?.paragraphStyle, {
+        styles: snapshot.styles,
+        paragraphStyleId: paragraph?.styleId,
+    });
+    if (style.keepNext === BooleanNumber.TRUE || column.lines.some((line) => line.paragraphIndex > retainedEnd && line.bullet)) return;
+    if (ctx.viewModel.getBody()?.customRanges?.some((range) => range.rangeType === CustomRangeType.FIELD &&
+        range.endIndex >= retainedEnd && range.startIndex <= previousEnd)) {
         return;
     }
-    const end = measureFirstTableSlice(ctx, page, trailing, config, capacity - last.top, last);
-    if (!end) return;
-    end.top = last.top;
-    end.parent = page;
-    page.skeTables.set(end.tableId, end);
-    page.ed = end.ed;
-    column.height = (column.height ?? 0) + growth;
-    section.height += growth;
-    page.height += growth;
+    for (const [id, later] of page.skeTables) {
+        if (later.st > retainedEnd) page.skeTables.delete(id);
+    }
+    column.lines.splice(lastLineIndex + 1);
+    const line = column.lines[lastLineIndex];
+    line.lineHeight = Math.max(0, line.lineHeight - line.marginBottom);
+    line.marginBottom = 0;
+    column.isFull = false;
+    column.height = line.top + line.lineHeight;
+    column.width = page.pageWidth - page.marginLeft - page.marginRight;
+    column.ed = section.ed = page.ed = line.ed;
+    page.height = column.height;
+    section.height = capacity;
+
+    for (let i = resumeIndex + 1; i < sectionNode.children.length; i++) {
+        const block = sectionNode.children[i];
+        const child = block.children[0];
+        if ((child?.startIndex ?? block.startIndex) > previousEnd) break;
+        if (block.nodeType !== DataStreamTreeNodeType.PARAGRAPH || block.children.length > 1 ||
+            (child ? child.nodeType !== DataStreamTreeNodeType.TABLE : block.content !== '\r')) {
+            return;
+        }
+        if (block.endIndex > previousEnd) {
+            const prior = child && tables.get(child.startIndex);
+            if (!prior || child.nodeType !== DataStreamTreeNodeType.TABLE || prior.tableId !== getTableSliceId(prior.tableSource.tableId, 0)) return;
+            const fragment = measureFirstTableSlice(ctx, page, child, config, capacity - prior.top, prior);
+            if (fragment === undefined) return;
+            if (fragment) {
+                fragment.top = prior.top;
+                fragment.left = prior.left;
+                fragment.parent = page;
+                page.skeTables.set(fragment.tableId, fragment);
+            }
+            column.isFull = true;
+            break;
+        }
+        const result = dealWithSection(ctx, ctx.viewModel, sectionNode, page, config, null, { startParagraphIndex: i, maxParagraphs: 1 });
+        if (ctx.isDirty || result.pages[0] !== page) return;
+        if (result.pages.length > 1) break;
+    }
+    updateBlockIndex([page], page.st - 1, ctx.docsConfig.documentCompatibilityPolicy);
     return page;
 }
 
@@ -2591,7 +2684,7 @@ export class DocumentSkeleton extends Skeleton {
             const pageIndex = this._findBodyPageIndex(interactionSkeleton.pages, previousAnchor);
             const entry = blocks[anchorBlockIndex];
             const config = prepareSectionBreakConfig(ctx, entry.sectionIndex);
-            const page = refitInteractionTablePage(ctx, interactionSkeleton.pages[pageIndex], entry, blocks, invalidation, config);
+            const page = refitInteractionTablePage(ctx, interactionSkeleton.pages[pageIndex], entry, blocks, invalidation, config, () => this._prepareLayoutContext(this._fieldInputs));
             if (page) {
                 this._copySkeletonResources(interactionSkeleton, ctx.skeletonResourceReference, anchor);
                 ctx.skeleton.pages.push(...interactionSkeleton.pages.slice(0, pageIndex), page);

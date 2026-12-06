@@ -509,12 +509,12 @@ describe('worker document layout session', () => {
         }
     });
 
-    it('publishes the edited row of a continued fixed-grid table before processing later pages', () => {
+    it.each([[3, 0], [0, 0], [0, 2]])('publishes an edit at cell offset %i replacing %i characters in a continued table', (offset, removed) => {
         mockWorkerCanvas();
-        const create = (insert: string) => {
+        const create = (text: string) => {
             const t = DataStreamTreeTokenType;
             const rows = Array.from({ length: 14 }, (_, i) =>
-                `${t.TABLE_ROW_START + t.TABLE_CELL_START + (i === 8 ? `Tar${insert}get` : 'Cell')
+                `${t.TABLE_ROW_START + t.TABLE_CELL_START + (i === 8 ? text : 'Cell')
                 }\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`);
             const table = t.TABLE_START + rows.join('') + t.TABLE_END;
             const dataStream = `Cover\r${table}\rEnd\r\n`;
@@ -547,17 +547,18 @@ describe('worker document layout session', () => {
                 },
             });
         };
-        const before = create('');
-        const after = create('X');
+        const text = 'Target';
+        const before = create(text);
+        const after = create(`${text.slice(0, offset)}X${text.slice(offset + removed)}`);
         const warm = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
         const cold = DocumentSkeleton.create(after.viewModel, after.injector.get(LocaleService));
         try {
             warm.calculate();
             cold.calculate();
-            const anchor = before.dataModel.getBody()!.dataStream.indexOf('Target') + 3;
+            const anchor = before.dataModel.getBody()!.dataStream.indexOf(text) + offset;
             const pages = warm.getSkeletonData()!.pages;
             const index = pages.findIndex((page) => [...page.skeTables.values()].some(
-                (table) => table.rows.some((row) => row.cells.some((cell) => cell.st < anchor && anchor < cell.ed))
+                (table) => table.rows.some((row) => row.cells.some((cell) => cell.st <= anchor && anchor < cell.ed))
             ));
             expect(index).toBeGreaterThan(0);
             const original = normalizeSkeleton(pages[index]);
@@ -566,7 +567,7 @@ describe('worker document layout session', () => {
                 reason: 'edit',
                 anchor,
                 priorityAnchor: anchor + 1,
-                invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 1 },
+                invalidation: { oldStart: anchor, oldEnd: anchor + removed, newEnd: anchor + 1 },
                 reuseUnaffectedTail: false,
             });
             let progress = warm.stepIncrementalLayout(generation, 0, 1);
@@ -576,6 +577,75 @@ describe('worker document layout session', () => {
             for (let i = 0; i < 200 && !progress.complete; i++) progress = warm.stepIncrementalLayout(generation, 50);
             expect(progress.complete).toBe(true);
             expect(normalizeSkeleton(warm.getSkeletonData()!.pages)).toEqual(normalizeSkeleton(cold.getSkeletonData()!.pages));
+        } finally {
+            warm.dispose();
+            cold.dispose();
+        }
+    });
+
+    it.each([1, 2, 3])('publishes a grown cell across successive table break positions (%i)', (repeats) => {
+        mockWorkerCanvas();
+        const create = (value: string) => {
+            const t = DataStreamTreeTokenType;
+            const tableText = (cells: string[]) => t.TABLE_START + cells.map((cell) =>
+                `${t.TABLE_ROW_START}${t.TABLE_CELL_START}${cell}\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`
+            ).join('') + t.TABLE_END;
+            const values = [[value], ['A', 'B', 'C'], ['D', 'E', 'F']];
+            const parts = values.map(tableText);
+            const dataStream = `Cover\r${parts.join('\r\r')}\rEnd\r\n`;
+            const tables = parts.map((part, i) => {
+                const startIndex = dataStream.indexOf(part);
+                return { tableId: `table-${i}`, startIndex, endIndex: startIndex + part.length - 1 };
+            });
+            return createParagraphLayoutTestBed('', {
+                documentStyle: {
+                    documentFlavor: DocumentFlavor.TRADITIONAL,
+                    pageSize: { width: 160, height: 145 },
+                    marginLeft: 10,
+                    marginRight: 10,
+                    marginTop: 10,
+                    marginBottom: 10,
+                },
+                body: {
+                    dataStream,
+                    paragraphs: [...dataStream.matchAll(/\r/g)].map((m, i) => ({ startIndex: m.index, paragraphId: `p${i}` })),
+                    sectionBreaks: [...dataStream.matchAll(/\n/g)].map((m, i) => ({ startIndex: m.index, sectionId: `s${i}` })),
+                    tables,
+                },
+                tableSource: Object.fromEntries(tables.map(({ tableId }, i) => [tableId, {
+                    tableId,
+                    layout: TableLayoutType.FIXED,
+                    textWrap: TableTextWrapType.NONE,
+                    align: TableAlignmentType.START,
+                    indent: { v: 0 },
+                    size: { type: TableSizeType.SPECIFIED, width: { v: 40 } },
+                    tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 40 } } }],
+                    tableRows: values[i].map(() => ({ trHeight: { hRule: TableRowHeightRule.AT_LEAST, val: { v: 20 } }, tableCells: [{}] })),
+                }])),
+            });
+        };
+        const insert = 'ABCD'.repeat(repeats);
+        const before = create('25');
+        const after = create(`${insert}25`);
+        const warm = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
+        const cold = DocumentSkeleton.create(after.viewModel, after.injector.get(LocaleService));
+        try {
+            warm.calculate();
+            cold.calculate();
+            const original = warm.getSkeletonData()!.pages[0];
+            const expected = cold.getSkeletonData()!.pages[0];
+            expect(original.ed + insert.length).toBeGreaterThan(expected.ed);
+            const anchor = before.dataModel.getBody()!.dataStream.indexOf('25');
+            before.viewModel.reset(after.dataModel);
+            const generation = warm.startIncrementalLayout({
+                reason: 'edit',
+                anchor,
+                priorityAnchor: anchor + insert.length,
+                invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + insert.length },
+                reuseUnaffectedTail: false,
+            });
+            expect(warm.stepIncrementalLayout(generation, 0, 1).didPublishAnchor).toBe(true);
+            expect(normalizeSkeleton(warm.getSkeletonData()!.pages[0])).toEqual(normalizeSkeleton(expected));
         } finally {
             warm.dispose();
             cold.dispose();

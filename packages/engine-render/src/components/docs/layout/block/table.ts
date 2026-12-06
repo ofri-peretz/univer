@@ -713,7 +713,7 @@ export function stepTableSkeletonsBuild(state: ISlicedTableSkeletonBuildState): 
     return state.complete;
 }
 
-/** Recompute the visible first fragment, stopping once the next page begins. */
+/** Recompute the first fragment. Null means the table starts on the next page. */
 export function measureFirstTableSlice(
     ctx: ILayoutContext,
     page: IDocumentSkeletonPage,
@@ -721,14 +721,14 @@ export function measureFirstTableSlice(
     config: ISectionBreakConfig,
     availableHeight: number,
     previous: IDocumentSkeletonTable
-): IDocumentSkeletonTable | undefined {
+): IDocumentSkeletonTable | null | undefined {
     const state = startTableSkeletonsBuild(ctx, page, ctx.viewModel, node, config, availableHeight);
     if (!state) return;
     state.createCache.tableWidth = previous.width - getTableHorizontalBorderInset(state.table);
     while (!state.complete && state.skeTables.length === 1) stepTableSkeletonsBuild(state);
-    if (state.skeTables.length === 1) return;
     if (!state.complete) _finishTableSkeletonsBuild(state);
-    return state.result?.fromCurrentPage ? state.skeTables[0] : undefined;
+    if (state.result?.fromCurrentPage === false) return null;
+    return state.skeTables.length > 1 ? state.skeTables[0] : undefined;
 }
 
 export function cachePrecomputedSlicedTableSkeletons(
