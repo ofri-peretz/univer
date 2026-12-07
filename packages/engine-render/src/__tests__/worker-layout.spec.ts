@@ -513,7 +513,7 @@ describe('worker document layout session', () => {
 
     it('accepts a pointer before the first pending edit while the edited page awaits publication', () => {
         mockWorkerCanvas();
-        const text = 'Before\rPage \u001F1\u001E\r\n';
+        const text = 'Before\rCaption\rPage \u001F1\u001E\r\n';
         const at = text.indexOf('1');
         const bed = createParagraphLayoutTestBed('', {
             documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
@@ -521,7 +521,8 @@ describe('worker document layout session', () => {
                 dataStream: text,
                 paragraphs: [
                     { startIndex: 6, paragraphId: 'before' },
-                    { startIndex: text.length - 2, paragraphId: 'field', paragraphStyle: { pageBreakBefore: BooleanNumber.TRUE } },
+                    { startIndex: 14, paragraphId: 'caption', paragraphStyle: { pageBreakBefore: BooleanNumber.TRUE } },
+                    { startIndex: text.length - 2, paragraphId: 'field' },
                 ],
                 sectionBreaks: [{ startIndex: text.length - 1, sectionId: 'body' }],
                 customRanges: [{ rangeId: 'field', rangeType: CustomRangeType.FIELD, startIndex: at - 1, endIndex: at + 1 }],
@@ -553,8 +554,57 @@ describe('worker document layout session', () => {
             expect(skeleton.getLayoutProgress()!.anchorReady).toBe(false);
             expect(hit(firstX, firstY)?.node.content).toBe('B');
             expect(hit(second.marginLeft + 1, secondY)).toBeNull();
+            const caretAt = (y: number) => skeleton.findNodeByCoord(Vector2.FromArray([second.marginLeft + 1, y]), PageLayoutType.VERTICAL, 0, 0, { strict: false, segmentId: '', segmentPage: -1, resolveRetainedCaret: true });
+            expect(caretAt(secondY)?.node.content).toBe('C');
+            expect(caretAt(secondY + second.sections[0].columns[0].lines[1].top)).toBeNull();
         } finally {
             resolver.dispose();
+            skeleton.dispose();
+        }
+    });
+
+    it('maps a click on retained appendix text through a pending edit in another paragraph', () => {
+        mockWorkerCanvas();
+        const create = (word: string) => {
+            const dataStream = `Heading\r${word}\rAppendix\r\n`;
+            return createParagraphLayoutTestBed('', {
+                documentStyle: { documentFlavor: DocumentFlavor.MODERN },
+                body: {
+                    dataStream,
+                    paragraphs: [...dataStream.matchAll(/\r/g)].map((match, i) => ({ startIndex: match.index, paragraphId: String(i) })),
+                    sectionBreaks: [{ startIndex: dataStream.length - 1, sectionId: 'body' }],
+                },
+            });
+        };
+        const before = create('Row');
+        const after = create('Row中文');
+        const skeleton = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
+        try {
+            skeleton.calculate();
+            const page = skeleton.getSkeletonData()!.pages[0];
+            const lines = page.sections[0].columns[0].lines;
+            const caretAt = (line: typeof lines[number]) => skeleton.findNodeByCoord(
+                Vector2.FromArray([page.marginLeft + 1, page.marginTop + line.top + line.marginTop + line.paddingTop + line.contentHeight / 2]),
+                PageLayoutType.VERTICAL,
+                0,
+                0,
+                { strict: false, segmentId: '', segmentPage: -1, resolveRetainedCaret: true }
+            );
+            const anchor = before.dataModel.getBody()!.dataStream.indexOf('Row') + 3;
+            before.viewModel.reset(after.dataModel);
+            skeleton.startIncrementalLayout({
+                reason: 'edit',
+                anchor,
+                priorityAnchor: anchor + 2,
+                invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 2 },
+                reuseUnaffectedTail: false,
+            });
+            expect(skeleton.getLayoutProgress()!.anchorReady).toBe(false);
+            expect(caretAt(lines[1])).toBeNull();
+            const hit = caretAt(lines[2]);
+            expect(hit?.node.content).toBe('A');
+            expect(hit?.caretOffset).toBe(after.dataModel.getBody()!.dataStream.indexOf('Appendix'));
+        } finally {
             skeleton.dispose();
         }
     });
@@ -776,6 +826,88 @@ describe('worker document layout session', () => {
             });
             expect(warm.stepIncrementalLayout(generation, 0, 1).didPublishAnchor).toBe(true);
             expect(normalizeSkeleton(warm.getSkeletonData()!.pages[0])).toEqual(normalizeSkeleton(expected));
+        } finally {
+            warm.dispose();
+            cold.dispose();
+        }
+    });
+
+    it.each([DocumentFlavor.MODERN, DocumentFlavor.TRADITIONAL])('keeps the caret row when a composition wraps in an inline table (flavor %i)', (flavor) => {
+        mockWorkerCanvas();
+        const create = (word: string) => {
+            const t = DataStreamTreeTokenType;
+            const cells = [word, 'B', 'C', 'D', 'E'];
+            const table = t.TABLE_START + cells.map((cell) =>
+                `${t.TABLE_ROW_START + t.TABLE_CELL_START + cell}\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`
+            ).join('') + t.TABLE_END;
+            const dataStream = `Cover\r${table}\r\r${'Appendix\r'.repeat(15)}\n`;
+            const startIndex = dataStream.indexOf(table);
+            return createParagraphLayoutTestBed('', {
+                documentStyle: { documentFlavor: flavor, pageSize: { width: 180, height: 186 }, marginTop: 10, marginBottom: 10, marginLeft: 10, marginRight: 10 },
+                body: {
+                    dataStream,
+                    paragraphs: [...dataStream.matchAll(/\r/g)].map((m, i) => ({ startIndex: m.index, paragraphId: `p${i}` })),
+                    sectionBreaks: [...dataStream.matchAll(/\n/g)].map((m, i) => ({ startIndex: m.index, sectionId: `s${i}` })),
+                    tables: [{ tableId: 'rows', startIndex, endIndex: startIndex + table.length - 1 }],
+                },
+                tableSource: { rows: {
+                    tableId: 'rows',
+                    layout: TableLayoutType.FIXED,
+                    textWrap: TableTextWrapType.NONE,
+                    align: TableAlignmentType.START,
+                    indent: { v: 0 },
+                    size: { type: TableSizeType.SPECIFIED, width: { v: 40 } },
+                    tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 40 } } }],
+                    tableRows: cells.map(() => ({ trHeight: { hRule: TableRowHeightRule.AT_LEAST, val: { v: 20 } }, tableCells: [{}] })),
+                } },
+            });
+        };
+        const before = create('25');
+        const after = create('25zhongguo');
+        const warm = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
+        const cold = DocumentSkeleton.create(after.viewModel, after.injector.get(LocaleService));
+        try {
+            const drain = (skeleton: DocumentSkeleton) => {
+                const gen = skeleton.startIncrementalLayout({ reason: 'initial' });
+                let step = skeleton.stepIncrementalLayout(gen, 100, 8);
+                for (let i = 0; i < 100 && !step.complete; i++) step = skeleton.stepIncrementalLayout(gen, 100, 8);
+                expect(step.complete).toBe(true);
+                return skeleton.getSkeletonData()!.pages[0];
+            };
+            const baseline = drain(warm);
+            const original = normalizeSkeleton(baseline);
+            const expected = drain(cold);
+            const text = after.dataModel.getBody()!.dataStream;
+            const anchor = text.indexOf('zhongguo');
+            before.viewModel.reset(after.dataModel);
+            const gen = warm.startIncrementalLayout({
+                reason: 'edit',
+                anchor,
+                priorityAnchor: anchor + 8,
+                foregroundEndOffset: text.indexOf('Appendix') + 2,
+                invalidation: { oldStart: anchor, oldEnd: anchor, newEnd: anchor + 8 },
+                reuseUnaffectedTail: false,
+            });
+            let step = warm.stepIncrementalLayout(gen, 0, 1);
+            if (flavor === DocumentFlavor.MODERN) {
+                for (let i = 0; i < 12 && !step.didPublishAnchor; i++) step = warm.stepIncrementalLayout(gen, 0, 1);
+            }
+            expect(step.didPublishAnchor).toBe(true);
+            const visible = warm.getSkeletonData()!.pages[0];
+            if (flavor === DocumentFlavor.TRADITIONAL) {
+                expect(baseline.skeTables.has('rows')).toBe(true);
+                expect(visible.skeTables.has('rows#-#0')).toBe(true);
+            } else {
+                const appendix = text.lastIndexOf('Appendix');
+                expect(warm.findNodeByCharIndex(appendix)?.content).toBe('A');
+                const lastLine = (page: IDocumentSkeletonPage) => page.sections.at(-1)!.columns[0].lines.at(-1)!;
+                expect(lastLine(visible).top).toBeCloseTo(lastLine(expected).top);
+            }
+            expect([...visible.skeTables.keys()]).toEqual([...expected.skeTables.keys()]);
+            expect(normalizeSkeleton([...visible.skeTables.values()][0].rows)).toEqual(normalizeSkeleton([...expected.skeTables.values()][0].rows));
+            expect(visible.ed).toBe(expected.ed);
+            expect(visible.height).toBeCloseTo(expected.height);
+            expect(normalizeSkeleton(baseline)).toEqual(original);
         } finally {
             warm.dispose();
             cold.dispose();

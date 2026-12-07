@@ -729,6 +729,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
             strict: false,
             segmentId: this._currentSegmentId,
             segmentPage: this._currentSegmentPage,
+            resolveRetainedCaret: evt.button === 0 && !evt.shiftKey && !evt.ctrlKey,
         });
 
         const position = this._getNodePosition(startNode);
@@ -828,7 +829,18 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
                     return;
                 }
 
-                const textRange = new TextRange(scene, mainComponent as Documents, skeleton, this._anchorNodePosition, undefined, this._selectionStyle, this._currentSegmentId, this._currentSegmentPage);
+                const offset = startNode.caretOffset;
+                const textRange = new TextRange(
+                    scene,
+                    mainComponent as Documents,
+                    skeleton,
+                    this._anchorNodePosition,
+                    undefined,
+                    this._selectionStyle,
+                    this._currentSegmentId,
+                    this._currentSegmentPage,
+                    offset == null ? undefined : { startOffset: offset, endOffset: offset }
+                );
                 this._addTextRange(textRange);
             } else if (this._anchorNodePosition && this._focusNodePosition) {
                 for (const textRange of this._rangeListCache) {
