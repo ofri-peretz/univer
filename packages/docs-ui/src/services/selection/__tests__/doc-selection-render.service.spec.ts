@@ -1449,6 +1449,34 @@ describe('DocSelectionRenderService', () => {
         expect(document.activeElement).not.toBe(input);
     });
 
+    it.each(['double', 'triple'] as const)('keeps the caret placed in a retained empty cell on %s click', (placement) => {
+        const { input, renderUnit, service, univer } = createRealSelectionRenderService();
+        cleanup.push(() => renderUnit.dispose(), () => univer.dispose());
+        const manager = univer.__getInjector().get(DocSelectionManagerService);
+        manager.__TEST_ONLY_add([{ startOffset: 2, endOffset: 2, collapsed: true, isActive: true }]);
+        const selection = manager.getSelectionInfo()!;
+        const state = service as unknown as {
+            _pendingSelection: typeof selection;
+            _findNodeByCoord: (x: number, y: number, options: { resolveRetainedCaret?: boolean }) => unknown;
+        };
+        state._pendingSelection = selection;
+        state._findNodeByCoord = (_x, _y, options) => options.resolveRetainedCaret ? { node: { raw: '\r' }, caretOffset: 2 } : null;
+        const received = vi.fn();
+        const subscription = service.onInput$.subscribe((event) => received(event.activeRange?.startOffset));
+        cleanup.push(() => subscription.unsubscribe());
+        service.focus();
+        const event = { offsetX: 10, offsetY: 10, button: 0 } as never;
+        if (placement === 'double') {
+            service.__handleDblClick(event);
+        } else {
+            service.__handleTripleClick(event);
+        }
+        input.textContent = 'A';
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'A' }));
+        expect(received).toHaveBeenCalledWith(2);
+        expect(document.activeElement).toBe(input);
+    });
+
     it('keeps the editable input inside the Univer layout root and registers it as an app container', () => {
         const { renderUnit, service, univer } = createRealSelectionRenderService();
         cleanup.push(() => renderUnit.dispose(), () => univer.dispose());

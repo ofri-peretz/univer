@@ -644,15 +644,8 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
     __handleDblClick(evt: IPointerEvent | IMouseEvent, isEditing = false, shouldFocusInput = true) {
         const { offsetX: evtOffsetX, offsetY: evtOffsetY } = evt;
 
-        const startNode = this._findNodeByCoord(evtOffsetX, evtOffsetY, {
-            strict: false,
-            segmentId: this._currentSegmentId,
-            segmentPage: this._currentSegmentPage,
-        });
-        if (startNode == null || startNode.node == null) {
-            this._clearUnresolvedSelection();
-            return;
-        }
+        const startNode = this._findMultiClickTextNode(evtOffsetX, evtOffsetY);
+        if (!startNode) return;
 
         const paragraphInfo = getParagraphInfoByGlyph(startNode.node);
         if (paragraphInfo == null) {
@@ -689,15 +682,8 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
     __handleTripleClick(evt: IPointerEvent | IMouseEvent) {
         const { offsetX: evtOffsetX, offsetY: evtOffsetY } = evt;
 
-        const startNode = this._findNodeByCoord(evtOffsetX, evtOffsetY, {
-            strict: false,
-            segmentId: this._currentSegmentId,
-            segmentPage: this._currentSegmentPage,
-        });
-        if (startNode == null || startNode.node == null) {
-            this._clearUnresolvedSelection();
-            return;
-        }
+        const startNode = this._findMultiClickTextNode(evtOffsetX, evtOffsetY);
+        if (!startNode) return;
 
         const paragraphInfo = getParagraphInfoByGlyph(startNode.node);
         if (paragraphInfo == null) {
@@ -1817,6 +1803,22 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
         }
 
         return documentTransform.clone().invert().applyPoint(originCoord);
+    }
+
+    private _findMultiClickTextNode(x: number, y: number): Nullable<INodeInfo> {
+        const hit = this._findNodeByCoord(x, y, {
+            strict: false,
+            segmentId: this._currentSegmentId,
+            segmentPage: this._currentSegmentPage,
+            resolveRetainedCaret: true,
+        });
+        if (!hit?.node) {
+            this._clearUnresolvedSelection();
+            return null;
+        }
+        // Pointer-up already placed the verified caret. A remapped offset alone
+        // cannot verify the surrounding word or paragraph in retained geometry.
+        return hit.caretOffset == null ? hit : null;
     }
 
     private _findNodeByCoord(evtOffsetX: number, evtOffsetY: number, restrictions: IFindNodeRestrictions) {
