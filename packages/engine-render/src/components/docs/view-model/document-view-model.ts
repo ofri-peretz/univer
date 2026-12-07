@@ -695,12 +695,20 @@ export class DocumentViewModel implements IDisposable {
         return this._headingSections;
     }
 
+    getCollapsedHeadingSections(): readonly IHeadingSection[] {
+        if (this.getSnapshot().documentStyle.documentFlavor !== DocumentFlavor.MODERN ||
+            !this.getBody()?.paragraphs?.some((paragraph) => paragraph.headingCollapsed)) {
+            return [];
+        }
+        return this.getHeadingSections().filter((heading) => heading.collapsed);
+    }
+
     getCollapsedHeadingAtOffset(offset: number): IHeadingSection | undefined {
         if (!this._collapsedHeadingSections) {
             this._collapsedHeadingSections = [];
-            for (const section of this.getHeadingSections()) {
+            for (const section of this.getCollapsedHeadingSections()) {
                 const previous = this._collapsedHeadingSections[this._collapsedHeadingSections.length - 1];
-                if (section.collapsed && section.endOffset > section.startOffset &&
+                if (section.endOffset > section.startOffset &&
                     (!previous || section.startOffset >= previous.endOffset)) {
                     this._collapsedHeadingSections.push(section);
                 }

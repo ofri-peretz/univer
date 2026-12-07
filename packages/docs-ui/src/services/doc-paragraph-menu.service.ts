@@ -433,6 +433,14 @@ export class DocParagraphMenuService extends Disposable implements IRenderModule
             this.hideParagraphMenu(true);
         }));
 
+        // A native IME can start composing without delivering a printable keydown.
+        this.disposeWithMe(this._docSelectionRenderService.onCompositionstart$.subscribe((config) => {
+            if (config && !this._isBlockMenuDragging) {
+                this._focusedTableMenuDismiss$.next();
+                this.hideParagraphMenu(true);
+            }
+        }));
+
         this.disposeWithMe(this._docSelectionRenderService.onInputBefore$.subscribe((config) => {
             if (!config || this._isBlockMenuDragging) {
                 return;

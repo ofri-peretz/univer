@@ -2455,8 +2455,7 @@ export class DocumentSkeleton extends Skeleton {
     }
 
     private _getHeadingCollapseSignature(): string {
-        return JSON.stringify(this.getViewModel().getHeadingSections()
-            .filter((heading) => heading.collapsed)
+        return JSON.stringify(this.getViewModel().getCollapsedHeadingSections()
             .map((heading) => [heading.paragraphId, heading.startOffset, heading.endOffset]));
     }
 

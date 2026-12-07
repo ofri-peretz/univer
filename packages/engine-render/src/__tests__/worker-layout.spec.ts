@@ -925,6 +925,7 @@ describe('worker document layout session', () => {
         mockWorkerCanvas();
         const before = createCaretTableDocument(DocumentFlavor.MODERN, '25', 'Appendix', continuedSection);
         const tableEdit = createCaretTableDocument(DocumentFlavor.MODERN, '25测试', 'Appendix', continuedSection);
+        const buildHeadingHierarchy = vi.spyOn(before.viewModel, 'getHeadingSections');
         const skeleton = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
         try {
             skeleton.calculate();
@@ -943,6 +944,7 @@ describe('worker document layout session', () => {
             let progress = skeleton.stepIncrementalLayout(start, 0, 1);
             for (let i = 0; i < 12 && !progress.anchorReady; i++) progress = skeleton.stepIncrementalLayout(start, 0, 1);
             expect(progress.anchorReady).toBe(true);
+            expect(buildHeadingHierarchy).not.toHaveBeenCalled();
             expect(progress.complete).toBe(false);
 
             const at = text.lastIndexOf('Appendix\r'.repeat(9)) + 'Appendix'.length;
