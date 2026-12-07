@@ -15,6 +15,7 @@
  */
 
 import type { IDocumentSkeletonDrawingAnchor, IParagraphList } from '../../../basics/i-document-skeleton-cached';
+import type { IDocumentPageReferenceResult } from '../document-reference-layout';
 import type { IDocumentSkeletonContinuousBlockPatch, IDocumentSkeletonPagePatch } from './document-layout-page-patch';
 import type { ReferenceLayoutPatch } from './reference-layout-projection';
 
@@ -55,6 +56,7 @@ export interface IDocumentLayoutPageReuse {
 
 export interface IDocumentLayoutPageGeometryPublication extends IDocumentLayoutGeometryPublicationBase {
     kind: 'page';
+    pageReferences?: IDocumentPageReferenceResult[];
     referenceLayout?: ReferenceLayoutPatch | null;
     /** Ranges refer to the last complete version acknowledged by Main. */
     baseLayoutVersion?: string;

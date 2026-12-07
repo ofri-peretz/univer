@@ -17,6 +17,7 @@
 import type { DocumentDataModel, LocaleService, Nullable } from '@univerjs/core';
 import { Disposable } from '@univerjs/core';
 import type { IDocumentSkeletonCached, IDocumentSkeletonPage } from './basics/i-document-skeleton-cached';
+import type { DocumentPageReferenceReader, IDocumentPageReferenceResult } from './components/docs/document-reference-layout';
 import type {
     IDocumentSkeletonContinuousBaseline,
     IDocumentSkeletonContinuousSnapshot,
@@ -33,6 +34,7 @@ import type {
     IDocumentLayoutInvalidation,
     IDocumentLayoutProgress,
 } from './components/docs/layout/document-layout-types';
+import { getDocumentReferenceLayoutResolver } from './components/docs/document-reference-layout';
 import { DocumentSkeleton } from './components/docs/layout/doc-skeleton';
 import {
     hydrateDocumentSkeletonPage,
@@ -40,6 +42,7 @@ import {
     serializeDocumentSkeletonPage,
     shiftPageCharacterOffsets,
 } from './components/docs/layout/document-layout-page-patch';
+import { formatNoteNumber } from './components/docs/layout/note-numbering';
 import { diffReferenceLayout } from './components/docs/layout/reference-layout-projection';
 import { DocumentViewModel } from './components/docs/view-model/document-view-model';
 
@@ -87,6 +90,7 @@ export class DocumentLayoutSession extends Disposable {
     private readonly _viewModel: DocumentViewModel;
     private readonly _skeleton: DocumentSkeleton;
     private _lastPublishedPageCount = 0;
+    private _readPageReferences?: DocumentPageReferenceReader;
     private _paginationRevision = 0;
     private _publishReferenceLayout = false;
     private _layoutReason: DocumentLayoutReason = 'initial';
@@ -160,12 +164,16 @@ export class DocumentLayoutSession extends Disposable {
             : undefined;
         this._continuousInvalidatedOffset = undefined;
         this._continuousPageSnapshot = null;
+        const previous = this._skeleton.getLayoutSnapshot();
         const generation = this._skeleton.startIncrementalLayout({
             ...options,
             reuseUnaffectedTail: true,
             releaseProjectedBaseline: true,
         });
         const progress = this._skeleton.getLayoutProgress();
+        this._readPageReferences = progress?.mode === 'paginated' && this._layoutReason === 'edit'
+            ? getDocumentReferenceLayoutResolver(this._viewModel.getDataModel())?.createPageReader?.(this._viewModel.getSnapshot(), previous)
+            : undefined;
         if (progress?.mode === 'paginated') {
             if (this._layoutVersion) {
                 this._paginatedResult = { version: this._layoutVersion, pages: this._paginatedEditBase?.pages.slice() ?? [] };
@@ -480,6 +488,19 @@ export class DocumentLayoutSession extends Disposable {
             ? (this._paginationRevision > 0 ? diffReferenceLayout(this._viewModel.getSnapshot(), this._skeleton.getLayoutSnapshot()) : undefined) ?? null
             : undefined;
         this._publishReferenceLayout = false;
+        const pageReferences: IDocumentPageReferenceResult[] = [];
+        if (this._readPageReferences && this._paginationRevision === 0 && !progress.complete) {
+            for (let index = startPageIndex; index < endPageIndex; index++) {
+                const page = skeletonData.pages[index];
+                const results = this._readPageReferences({
+                    start: page.st,
+                    end: page.ed,
+                    number: page.pageNumber,
+                    label: formatNoteNumber(page.pageNumber, page.pageNumberFormat),
+                });
+                for (const result of results) pageReferences.push(result);
+            }
+        }
 
         return {
             progress,
@@ -488,6 +509,7 @@ export class DocumentLayoutSession extends Disposable {
                 ...(reusedPages.length ? { baseLayoutVersion: this._paginatedEditBase!.version, reusedPages } : {}),
                 ...(progress.complete && this._completedPaginatedLayout ? { completedLayoutVersion: this._completedPaginatedLayout.version } : {}),
                 referenceLayout,
+                ...(pageReferences.length ? { pageReferences } : {}),
                 left: skeletonData.left,
                 top: skeletonData.top,
                 st: skeletonData.st,

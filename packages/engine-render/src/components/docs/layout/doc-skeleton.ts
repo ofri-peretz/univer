@@ -65,6 +65,7 @@ import type {
 } from '../../../basics/interfaces';
 import type { IBoundRectNoAngle, IViewportInfo, Vector2 } from '../../../basics/vector2';
 import type { IDocsCustomBlockRenderViewport } from '../custom-block-render-viewport';
+import type { IDocumentPageReferenceResult } from '../document-reference-layout';
 import type { DataStreamTreeNode } from '../view-model/data-stream-tree-node';
 import type { ISlicedTableSkeletonBuildState, ITableSkeletonBuildState } from './block/table';
 import type { IDocumentSkeletonFlowCursor, IDocumentSkeletonPagePatch, IDocumentSkeletonTablePatch } from './document-layout-page-patch';
@@ -2107,6 +2108,7 @@ function getSegmentPageFromRelativePath(
 }
 
 export class DocumentSkeleton extends Skeleton {
+    private _pendingPageReferences?: Map<number, IDocumentPageReferenceResult>;
     private _referenceLayoutSnapshot?: IDocumentData;
     private _referenceSourceCheckpoint?: IDocumentSkeletonCached;
     private _referenceProjectedCheckpoint?: { document: IDocumentData; skeleton: IDocumentSkeletonCached; undo: Array<() => void>; fields?: PageFieldInputs };
@@ -2295,12 +2297,18 @@ export class DocumentSkeleton extends Skeleton {
         this._dirty$.next(true);
     }
 
+    /** Field advances are verified against the displayed line before painting. */
+    getPendingPageReferences(): ReadonlyMap<number, IDocumentPageReferenceResult> | undefined {
+        return this._pendingPageReferences;
+    }
+
     /** The renderer may read transient field resources without changing the editable model. */
     getLayoutSnapshot(): IDocumentData {
         return this._referenceLayoutSnapshot ?? this.getViewModel().getSnapshot();
     }
 
     private _projectReferenceLayout(skeleton: IDocumentSkeletonCached): IDocumentSkeletonCached {
+        this._pendingPageReferences = undefined;
         // Synchronous calculation replaces both coordinate spaces in one call.
         this._referenceSourceCheckpoint = undefined;
         this._referenceProjectedCheckpoint = undefined;
@@ -2479,6 +2487,7 @@ export class DocumentSkeleton extends Skeleton {
         /** Cooperative schedulers wait for code-split dictionaries before publishing. */
         waitForHyphenationPatterns?: boolean;
     }): number {
+        this._pendingPageReferences = undefined;
         // A fold changes the visibility of the suffix even when the heading's own geometry is unchanged.
         const headingCollapseSignature = this._getHeadingCollapseSignature();
         const headingVisibilityChanged = headingCollapseSignature !== this._completedHeadingCollapseSignature ||
@@ -4408,6 +4417,7 @@ export class DocumentSkeleton extends Skeleton {
         reason: DocumentLayoutReason;
         protectedRange?: IDocumentLayoutProtectedRange;
     }): void {
+        this._pendingPageReferences = undefined;
         this._continuousViewportState = undefined;
         this.cancelIncrementalLayout();
         this._paginatedDraft = undefined;
@@ -4602,6 +4612,12 @@ export class DocumentSkeleton extends Skeleton {
     ): IDocumentLayoutApplyResult {
         const pageUpdates = publication.kind === 'page' ? this._resolvePaginatedPages(publication, progress, materializedPageRange) : undefined;
         if (pageUpdates === null) return { didReplaceProtectedPages: false, requiresFullPublication: true };
+        if (progress.complete) {
+            this._pendingPageReferences = undefined;
+        } else if (publication.kind === 'page' && publication.pageReferences?.length) {
+            this._pendingPageReferences ??= new Map();
+            for (const result of publication.pageReferences) this._pendingPageReferences.set(result.start, result);
+        }
         if (publication.kind === 'page' && publication.referenceLayout !== undefined) {
             this._referenceLayoutSnapshot = publication.referenceLayout === null
                 ? undefined
@@ -4731,6 +4747,13 @@ export class DocumentSkeleton extends Skeleton {
         for (const pagePublication of pageUpdates) {
             const protectedPage = protectedPages?.pages.get(pagePublication.pageIndex);
             protectedPages?.publishedPageIndexes.add(pagePublication.pageIndex);
+            if (!protectedPage && this._pendingPageReferences && (progress.paginationRevision ?? 0) > 0) {
+                const { st, ed } = pagePublication.page;
+                for (const start of this._pendingPageReferences.keys()) {
+                    if (st <= start && start <= ed) this._pendingPageReferences.delete(start);
+                }
+                if (!this._pendingPageReferences.size) this._pendingPageReferences = undefined;
+            }
             // Reuse the Main page object only when the complete page geometry is
             // continuation-compatible. A divergent page inside the interaction
             // window stays behind the presentation barrier, while canonical pages

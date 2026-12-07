@@ -75,6 +75,7 @@ import { Border } from '../extensions/border';
 import { createParagraphLayoutTestBed } from '../layout/block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import wordParagraphSeparators from '../layout/block/paragraph/__tests__/fixtures/word-paragraph-separator-spacing.json';
 import { DocumentSkeleton } from '../layout/doc-skeleton';
+import { resolvePageReferenceGlyphs } from '../layout/page-reference-glyphs';
 import { FontCache } from '../layout/shaping-engine/font-cache';
 import { Liquid } from '../liquid';
 import { setDocsTableRenderViewportProvider } from '../table-render-viewport';
@@ -174,6 +175,28 @@ function createLine(type: LineType, top: number, withBorder = false, backgroundC
 
     return line;
 }
+
+it('paints a page reference atomically only when the entire result has the same advances', () => {
+    const divide = createLine(LineType.PARAGRAPH, 0).divides[0];
+    const glyphs = ['\x1F', '3', '4', '\x1E'].map((value, i) => createGlyph(value, i * 8, 8));
+    divide.st = 10;
+    divide.ed = 13;
+    divide.glyphGroup = glyphs;
+    const results = new Map([[10, { start: 10, end: 13, value: '35' }]]);
+    const metrics = vi.spyOn(FontCache, 'getTextSize').mockReturnValue(glyphs[1].bBox);
+    try {
+        const rendered = resolvePageReferenceGlyphs(divide, results);
+        expect(rendered.map((g) => g.content)).toEqual(['\x1F', '3', '5', '\x1E']);
+        expect(rendered[1]).toBe(glyphs[1]);
+        expect(glyphs[2].content).toBe('4');
+        metrics.mockImplementation((text) => ({ ...glyphs[1].bBox, width: text === '5' ? 9 : 8 }));
+        expect(resolvePageReferenceGlyphs(divide, results)).toBe(glyphs);
+        divide.ed = 12;
+        expect(resolvePageReferenceGlyphs(divide, results)).toBe(glyphs);
+    } finally {
+        metrics.mockRestore();
+    }
+});
 
 function createPage(pageType: DocumentSkeletonPageType, segmentId: string, backgroundColor?: string) {
     const lineBlock = createLine(LineType.BLOCK, 0, false, backgroundColor);

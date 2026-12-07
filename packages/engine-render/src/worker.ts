@@ -16,7 +16,7 @@
 
 export { getFontStyleString, resolveDocumentDefaultFont } from './basics/tools';
 export { setDocsCustomBlockRenderViewportProvider } from './components/docs/custom-block-render-viewport';
-export type { IDocumentReferenceLayoutPage } from './components/docs/document-reference-layout';
+export type { DocumentPageReferenceReader, IDocumentPageReferenceResult, IDocumentReferenceLayoutPage } from './components/docs/document-reference-layout';
 export { getDocumentReferenceLayoutResolver, registerDocumentReferenceLayoutResolver } from './components/docs/document-reference-layout';
 export { registerDocumentHeaderFooterReferenceResolver } from './components/docs/header-footer-reference';
 export { resolveDocumentParagraphNumbering } from './components/docs/layout/block/paragraph/linebreaking';

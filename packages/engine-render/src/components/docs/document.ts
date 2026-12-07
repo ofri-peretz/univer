@@ -83,6 +83,7 @@ import { getTableIdAndSliceIndex } from './layout/block/table';
 import { resolveHeaderFooterFieldGlyph } from './layout/header-footer-field';
 import { getTextHorizontalScale } from './layout/model/glyph';
 import { getPlainTextLineInkBounds } from './layout/model/line';
+import { resolvePageReferenceGlyphs } from './layout/page-reference-glyphs';
 import { FontCache } from './layout/shaping-engine/font-cache';
 import { getColorStyleForCanvas } from './layout/style/color';
 import {
@@ -1033,6 +1034,7 @@ export class Documents extends DocComponent {
         const { verticalAlign = VerticalAlign.TOP, wrapStrategy = WrapStrategy.UNSPECIFIED } = renderConfig;
         const isVertical = renderConfig.vertexAngle === VERTICAL_ROTATE_ANGLE && renderConfig.centerAngle === VERTICAL_ROTATE_ANGLE;
         const fieldContext = this._getEmbeddedPageFieldContext();
+        const pageReferences = !fieldContext && !isContinuousLayout ? this.getSkeleton()?.getPendingPageReferences?.() : undefined;
         const clip = bounds?.glyphClipBound;
         const matrix = clip ? ctx.getTransform() : undefined;
         // Unknown extensions and deferred streams must receive their original complete glyph sequence.
@@ -1137,7 +1139,9 @@ export class Documents extends DocComponent {
 
                         for (let i = 0; i < divideLength; i++) {
                             const divide = divides[i];
-                            const glyphGroup = fieldContext ? resolveHeaderFooterFieldGlyphGroup(divide, fieldContext) : divide.glyphGroup;
+                            const glyphGroup = fieldContext
+                                ? resolveHeaderFooterFieldGlyphGroup(divide, fieldContext)
+                                : pageReferences ? resolvePageReferenceGlyphs(divide, pageReferences) : divide.glyphGroup;
 
                             this._drawLiquid.translateSave();
                             this._drawLiquid.translateDivide(divide, isVertical && wrapStrategy === WrapStrategy.WRAP, verticalAlign, rotatedHeightStore);
