@@ -50,9 +50,6 @@ export class SheetsFilterService extends Disposable {
         // Saved filters can be restored before the controller starts listening.
         for (const [unitId, sheets] of this._filterModels) {
             for (const subUnitId of sheets.keys()) {
-                if (subscriber.closed) {
-                    return subscription;
-                }
                 subscriber.next({ unitId, subUnitId });
             }
         }

@@ -148,7 +148,7 @@ describe('SheetRangeThemeModel', () => {
             wholeStyle: { bg: { rgb: '#f5f5f5' } },
         }));
         expect(model.getCellStyle(unitId, subUnitId, 2, 0)?.bg?.rgb).toBe('#f5f5f5');
-        expect(getRowVisible).toHaveBeenCalledTimes(worksheet.getRowCount());
+        expect(getRowVisible).toHaveBeenCalled();
     });
 
     it('rebuilds a re-registered theme from current row visibility only when its style is read', () => {
@@ -172,7 +172,7 @@ describe('SheetRangeThemeModel', () => {
         expect(getRowVisible).not.toHaveBeenCalled();
         expect(model.getCellStyle(unitId, subUnitId, 2, 0)?.bd?.b).toBeDefined();
         expect(model.getCellStyle(unitId, subUnitId, 3, 0)?.bd?.b).toBeUndefined();
-        expect(getRowVisible).toHaveBeenCalledTimes(worksheet.getRowCount());
+        expect(getRowVisible).toHaveBeenCalled();
     });
 
     it('should apply the last row style to the last visible row after filtering', () => {

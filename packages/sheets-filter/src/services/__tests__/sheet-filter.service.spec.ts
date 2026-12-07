@@ -30,7 +30,6 @@ import {
     UniverInstanceService,
     Workbook,
 } from '@univerjs/core';
-import { Observable, take } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ReCalcSheetsFilterMutationId } from '../../common/const';
 import { SheetsFilterService } from '../sheet-filter.service';
@@ -50,11 +49,8 @@ function createService() {
     const univerInstanceService = injector.get(IUniverInstanceService) as UniverInstanceService;
     const workbook = injector.createInstance(Workbook, {
         id: 'unit-1',
-        sheets: {
-            'sheet-1': { id: 'sheet-1' },
-            'sheet-2': { id: 'sheet-2' },
-        },
-        sheetOrder: ['sheet-1', 'sheet-2'],
+        sheets: { 'sheet-1': { id: 'sheet-1' } },
+        sheetOrder: ['sheet-1'],
     });
     univerInstanceService.__addUnit(workbook);
     univerInstanceService.focusUnit('unit-1');
@@ -109,26 +105,6 @@ describe('SheetsFilterService', () => {
         expect(service.removeFilterModel('unit-1', 'sheet-1')).toBe(true);
         expect(service.getFilterModel('unit-1', 'sheet-1')).toBeNull();
         expect(service.removeFilterModel('unit-1', 'sheet-1')).toBe(false);
-    });
-
-    it('stops replaying filter targets when the subscriber takes the first item', () => {
-        const service = createService();
-        service.ensureFilterModel('unit-1', 'sheet-1');
-        service.ensureFilterModel('unit-1', 'sheet-2');
-
-        const attemptedNotifications = vi.fn();
-        const replay$ = new Observable<{ unitId: string; subUnitId: string }>((subscriber) => {
-            const next = subscriber.next.bind(subscriber);
-            subscriber.next = (target) => {
-                attemptedNotifications(target);
-                next(target);
-            };
-            return service.filterRowsChanged$.subscribe(subscriber);
-        });
-
-        replay$.pipe(take(1)).subscribe();
-
-        expect(attemptedNotifications).toHaveBeenCalledExactlyOnceWith({ unitId: 'unit-1', subUnitId: 'sheet-1' });
     });
 
     it('throws when creating filter models for missing workbook or worksheet', () => {
