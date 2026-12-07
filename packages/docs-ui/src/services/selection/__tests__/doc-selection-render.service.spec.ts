@@ -2683,9 +2683,16 @@ describe('DocSelectionRenderService', () => {
         expect(container.style.top).toBe('10px');
     });
 
-    it('commits a dragged text selection when the pointer is released', () => {
+    it.each([
+        { drag: true, top: -30, reveal: false },
+        { drag: false, top: -30, reveal: true },
+        { drag: false, top: -5, reveal: false },
+        { drag: false, top: 100, reveal: false },
+    ])('commits the pointer selection and reveals only a fully hidden caret ($drag, $top)', ({ drag, top, reveal }) => {
         vi.spyOn(TextRange.prototype as unknown as Record<'_anchorBlink', () => void>, '_anchorBlink').mockImplementation(() => {});
         vi.spyOn(TextRange.prototype, 'refresh').mockImplementation(() => {});
+        const anchor = vi.spyOn(TextRange.prototype, 'getAnchor').mockReturnValue({ top, height: 16 } as never);
+        cleanup.push(() => anchor.mockRestore());
         const pointerMove$ = new TestRenderEvent<{ offsetX: number; offsetY: number }>();
         const pointerUp$ = new TestRenderEvent<Record<string, never>>();
         const disableObjectsEvent = vi.fn();
@@ -2693,7 +2700,7 @@ describe('DocSelectionRenderService', () => {
         const clearSelectedObjects = vi.fn();
         const setCursor = vi.fn();
         const scene = {
-            getViewports: () => [],
+            getViewports: () => [{ calcViewportInfo: () => ({ viewBound: { top: 0, bottom: 500 } }) }],
             getEngine: () => ({ name: 'engine' }),
             findViewportByPosToScene: () => ({
                 top: 0,
@@ -2735,6 +2742,7 @@ describe('DocSelectionRenderService', () => {
         };
         (service as unknown as { _findNodeByCoord: () => unknown })._findNodeByCoord = () => ({
             node: { streamType: DataStreamTreeTokenType.LETTER },
+            caretOffset: 2,
             segmentId: '',
             segmentPage: -1,
         });
@@ -2763,15 +2771,17 @@ describe('DocSelectionRenderService', () => {
         cleanup.push(() => subscription.unsubscribe());
 
         service.blur();
-        service.__onPointDown({ offsetX: 10, offsetY: 10, button: 0 } as never, false);
-        pointerMove$.emit({ offsetX: 20, offsetY: 20 });
+        const revealCaret = vi.fn();
+        service.__onPointDown({ offsetX: 10, offsetY: 10, button: 0 } as never, false, revealCaret);
+        if (drag) pointerMove$.emit({ offsetX: 20, offsetY: 20 });
         pointerUp$.emit({});
 
         expect(disableObjectsEvent).toHaveBeenCalledTimes(1);
         expect(enableObjectsEvent).toHaveBeenCalledTimes(1);
         expect(clearSelectedObjects).toHaveBeenCalledTimes(1);
-        expect(setCursor).toHaveBeenCalledWith('text');
-        expect(selections.at(-1)).toBe('2:6');
+        if (drag) expect(setCursor).toHaveBeenCalledWith('text');
+        expect(selections.at(-1)).toBe(drag ? '2:6' : '2:2');
+        expect(revealCaret).toHaveBeenCalledTimes(reveal ? 1 : 0);
         expect(service.isFocusing).toBe(false);
     });
 

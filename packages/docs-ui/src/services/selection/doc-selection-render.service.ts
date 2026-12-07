@@ -705,7 +705,7 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
     }
 
     // Handle pointer down.
-    __onPointDown(evt: IPointerEvent | IMouseEvent, shouldFocusInput = true) {
+    __onPointDown(evt: IPointerEvent | IMouseEvent, shouldFocusInput = true, revealCaret?: (position: INodePosition) => void) {
         const { scene, mainComponent } = this._context;
         const skeleton = this._docSkeletonManagerService.getSkeleton();
 
@@ -828,6 +828,14 @@ export class DocSelectionRenderService extends RxDisposable implements IRenderMo
                     offset == null ? undefined : { startOffset: offset, endOffset: offset }
                 );
                 this._addTextRange(textRange);
+                if (offset != null && revealCaret && evt.button === 0 && !evt.shiftKey) {
+                    // A continuation can resolve to a paragraph on the preceding page.
+                    const anchor = textRange.getAnchor();
+                    const bounds = this.activeViewPort.calcViewportInfo().viewBound;
+                    if (anchor && (anchor.top + anchor.height <= bounds.top || anchor.top >= bounds.bottom)) {
+                        revealCaret(position);
+                    }
+                }
             } else if (this._anchorNodePosition && this._focusNodePosition) {
                 for (const textRange of this._rangeListCache) {
                     if (evt.ctrlKey) {
