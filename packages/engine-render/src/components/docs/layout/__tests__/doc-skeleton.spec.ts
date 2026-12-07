@@ -6145,6 +6145,63 @@ describe('doc skeleton', () => {
         }
     });
 
+    it('resolves a blank continuation to the editable paragraph in its own cell', () => {
+        const T = DataStreamTreeTokenType;
+        const cells = ['', `${'Text\r'.repeat(15)}End`].map((text) => `${T.TABLE_CELL_START + text}\r\n${T.TABLE_CELL_END}`);
+        const table = T.TABLE_START + T.TABLE_ROW_START + cells.join('') + T.TABLE_ROW_END + T.TABLE_END;
+        const stream = `Lead\r${table}\rAfter\r\n`;
+        const { injector } = createParagraphLayoutTestBed('Lead', {
+            body: {
+                dataStream: stream,
+                paragraphs: Array.from(stream).flatMap((v, i) => v === '\r' ? [{ startIndex: i, paragraphId: String(i), paragraphStyle: { lineSpacing: 20, spacingRule: SpacingRule.EXACT, widowControl: BooleanNumber.FALSE } }] : []),
+                sectionBreaks: Array.from(stream).flatMap((v, i) => v === '\n' ? [{ startIndex: i, sectionId: String(i) }] : []),
+                tables: [{ tableId: 'split', startIndex: 5, endIndex: 5 + table.length }],
+            },
+            tableSource: { split: {
+                tableId: 'split',
+                align: TableAlignmentType.START,
+                indent: { v: 0 },
+                textWrap: TableTextWrapType.NONE,
+                size: { type: TableSizeType.SPECIFIED, width: { v: 160 } },
+                tableColumns: [80, 80].map((width) => ({ size: { type: TableSizeType.SPECIFIED, width: { v: width } } })),
+                tableRows: [{ cantSplit: BooleanNumber.FALSE, trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } }, tableCells: [{}, {}] }],
+            } },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 220, height: 120 } },
+        });
+        injector.add([DocumentSkeleton, { useFactory: DocumentSkeleton.create, deps: [DocumentViewModel, LocaleService] }]);
+        const skeleton = injector.get(DocumentSkeleton);
+        skeleton.calculate();
+        const pages = skeleton.getSkeletonData()!.pages;
+        const owner = [...pages[0].skeTables.values()][0].rows[0].cells[0];
+        const index = pages.findIndex((p, i) => i > 0 && p.skeTables.size > 0);
+        expect(index).toBeGreaterThan(0);
+        const page = pages[index];
+        const fragment = [...page.skeTables.values()][0];
+        const cell = fragment.rows[0].cells[0];
+        expect(cell.sections.flatMap((section) => section.columns.flatMap((column) => column.lines))).toHaveLength(0);
+        const x = page.marginLeft + fragment.left + cell.left + cell.pageWidth / 2;
+        const y = pages.slice(0, index).reduce((height, p) => height + p.pageHeight, 0) +
+            page.marginTop + fragment.top + fragment.rows[0].top + cell.pageHeight / 2;
+        const point = Vector2.FromArray([x, y]);
+        const hit = skeleton.findNodeByCoord(point, PageLayoutType.VERTICAL, 0, 0);
+        expect(hit?.node).toBe(owner.sections[0].columns[0].lines[0].divides[0].glyphGroup[0]);
+        expect(hit?.node.parent?.st).toBe(stream.indexOf(T.TABLE_CELL_START) + 1);
+        const firstTable = [...pages[0].skeTables.values()][0];
+        const firstPoint = Vector2.FromArray([
+            pages[0].marginLeft + firstTable.left + owner.left + owner.pageWidth / 2,
+            pages[0].marginTop + firstTable.top + firstTable.rows[0].top + owner.pageHeight / 2,
+        ]);
+        pages[0].isLayoutPlaceholder = true;
+        const pointer = { strict: false, segmentId: '', segmentPage: -1, resolveRetainedCaret: true };
+        expect(skeleton.findNodeByCoord(firstPoint, PageLayoutType.VERTICAL, 0, 0, pointer)?.caretOffset).toBe(stream.indexOf(T.TABLE_CELL_START) + 1);
+        owner.emptyCellParagraphId = 'replaced-paragraph';
+        expect(skeleton.findNodeByCoord(firstPoint, PageLayoutType.VERTICAL, 0, 0, pointer)).toBeNull();
+        pages[0].isLayoutPlaceholder = false;
+        // With no materialized owner the surrounding paragraph must not receive the click.
+        owner.sections = [];
+        expect(skeleton.findNodeByCoord(point, PageLayoutType.VERTICAL, 0, 0)).toBeNull();
+    });
+
     it.each([0, 30])('places the caret in the topmost overlapping table, including its blank padding (%i)', (frontPadding) => {
         const T = DataStreamTreeTokenType;
         const streams = ['Bottom', 'Front'].map((text) => `${T.TABLE_START}${T.TABLE_ROW_START}${T.TABLE_CELL_START}${text}${T.PARAGRAPH}${T.SECTION_BREAK}${T.TABLE_CELL_END}${T.TABLE_ROW_END}${T.TABLE_END}`);

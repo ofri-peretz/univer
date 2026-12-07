@@ -754,6 +754,11 @@ export function createNullCellPage(
     areaPage.type = DocumentSkeletonPageType.CELL;
     areaPage.segmentId = tableId;
 
+    const cell = ctx.viewModel?.findTableNodeById(tableId)?.children[row]?.children[col];
+    if (cell && cell.endIndex === cell.startIndex + 3) {
+        const paragraphId = ctx.viewModel.getParagraph(cell.startIndex + 1)?.paragraphId;
+        if (paragraphId) areaPage.emptyCellParagraphId = paragraphId;
+    }
     return {
         page: areaPage,
         sectionBreakConfig: cellSectionBreakConfig,

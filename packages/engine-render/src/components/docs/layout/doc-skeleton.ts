@@ -1764,6 +1764,11 @@ interface IDistance {
     nestLevel: number;
 }
 
+// An addressable cell can span a page whose fragment contains no text. An unresolved
+// owner must consume the hit so the surrounding body cannot receive the next edit.
+const UNRESOLVED_CELL = Symbol('unresolvedCell');
+type DocumentHit = Nullable<INodeInfo> | typeof UNRESOLVED_CELL;
+
 interface INearestCache {
     nearestNodeList: INodeInfo[];
     nearestNodeDistanceList: IDistance[];
@@ -5494,10 +5499,13 @@ export class DocumentSkeleton extends Skeleton {
         const target = this.findEditAreaByCoord(coord, pageLayoutType, pageMarginLeft, pageMarginTop);
         const reliable = this._canHitTestPage(target.page, target.pageNumber);
         if (!reliable && !(restrictions?.resolveRetainedCaret && target.editArea === DocumentEditArea.BODY && target.page &&
-            !target.page.isLayoutPlaceholder && !target.page.isMaterializationPlaceholder)) {
+            !target.page.isMaterializationPlaceholder && (!target.page.isLayoutPlaceholder || target.page.skeTables.size))) {
             return null;
         }
         const hit = this._findNodeByCoord(coord, pageLayoutType, pageMarginLeft, pageMarginTop, target.editArea, restrictions);
+        if (hit === UNRESOLVED_CELL) return null;
+        if (!reliable && restrictions?.resolveRetainedCaret && hit?.caretOffset != null) return hit;
+        if (!reliable && target.page?.isLayoutPlaceholder) return null;
         const layout = this._activeLayout;
         if (!hit || layout?.reason !== 'edit' || layout.complete || layout.anchorPublished) return hit;
         if (layout.mode === 'paginated' && reliable) return hit;
@@ -5551,7 +5559,7 @@ export class DocumentSkeleton extends Skeleton {
         pageMarginTop: number,
         editArea: DocumentEditArea,
         restrictions?: IFindNodeRestrictions
-    ): Nullable<INodeInfo> {
+    ): DocumentHit {
         const { x, y } = coord;
 
         const skeletonData = this.getSkeletonData();
@@ -5599,7 +5607,7 @@ export class DocumentSkeleton extends Skeleton {
                 const page = pages[pi];
                 const { headerId, footerId, pageWidth } = page;
 
-                let exactMatch: Nullable<INodeInfo> = null;
+                let exactMatch: DocumentHit = null;
 
                 if (editArea === DocumentEditArea.HEADER || editArea === DocumentEditArea.FOOTER) {
                     const headerSke = skeHeaders.get(headerId)?.get(page.headerLayoutKey ?? pageWidth) as IDocumentSkeletonPage;
@@ -5656,7 +5664,7 @@ export class DocumentSkeleton extends Skeleton {
             }
         } else {
             const { segmentId, segmentPage, strict } = restrictions;
-            let exactMatch: Nullable<INodeInfo> = null;
+            let exactMatch: DocumentHit = null;
 
             if (strict && this._docViewModel.getNoteTreeMap().has(segmentId)) {
                 for (let pi = 0; pi < pageLength; pi++) {
@@ -5794,7 +5802,7 @@ export class DocumentSkeleton extends Skeleton {
         pageLength: number,
         nestLevel: number = 0,
         allowPageOverflow = false
-    ): Nullable<INodeInfo> {
+    ): DocumentHit {
         this._findLiquid.translateSave();
         const { bounds, paddingLeft, paddingTop } = this._getHitTestPageLayout(segmentPage, pageType, page);
         const { left: pageLeft, right: pageRight, top: pageTop, bottom: pageBottom } = bounds;
@@ -5883,9 +5891,9 @@ export class DocumentSkeleton extends Skeleton {
         y: number,
         pageLength: number,
         nestLevel: number
-    ): Nullable<INodeInfo> {
+    ): DocumentHit {
         const { skeTables } = segmentPage;
-        let exactMatch: Nullable<INodeInfo>;
+        let exactMatch: DocumentHit;
         if (skeTables.size > 0) {
             const unitId = this._docViewModel.getDataModel().getUnitId?.() ?? '';
             for (const table of Array.from(skeTables.values()).reverse()) {
@@ -5911,6 +5919,7 @@ export class DocumentSkeleton extends Skeleton {
                 }
 
                 for (const row of rows) {
+                    if (exactMatch) break;
                     const { top: rowTop, cells, isRepeatRow } = row;
 
                     // Cursor should not in repeat row.
@@ -5921,24 +5930,36 @@ export class DocumentSkeleton extends Skeleton {
                     this._findLiquid.translateSave();
                     this._findLiquid.translate(0, rowTop);
 
-                    for (const cell of cells) {
+                    for (const [column, cell] of cells.entries()) {
+                        if (exactMatch) break;
+                        if (cell.isMergedCellCovered) continue;
                         const { left: cellLeft } = cell;
 
                         this._findLiquid.translateSave();
                         this._findLiquid.translate(cellLeft, 0);
 
-                        exactMatch = exactMatch ?? this._collectNearestNode(
+                        const { x: left, y: top } = this._findLiquid;
+                        const inside = x >= left && x <= left + cell.pageWidth && y >= top && y <= top + cell.pageHeight;
+                        const cellCache = inside ? { nearestNodeList: [], nearestNodeDistanceList: [] } : tableCache;
+                        exactMatch = this._collectNearestNode(
                             cell,
                             DocumentSkeletonPageType.CELL,
                             cell,
                             segmentId,
                             pi,
-                            tableCache,
+                            cellCache,
                             x,
                             y,
                             pageLength,
                             nestLevel + 1
                         );
+                        if (!exactMatch && inside) {
+                            exactMatch = this._getNearestNode(cellCache.nearestNodeList, cellCache.nearestNodeDistanceList)
+                                ?? this._resolveTableCellBoundary(sourceTableId, row.index, column, segmentId, pi);
+                        }
+                        if (inside && !segmentId && cell.emptyCellParagraphId && exactMatch && exactMatch !== UNRESOLVED_CELL) {
+                            exactMatch = this._resolveEmptyCellCaret(exactMatch, cell.emptyCellParagraphId, sourceTableId, row.index, column);
+                        }
 
                         this._findLiquid.translateRestore();
                     }
@@ -5962,6 +5983,32 @@ export class DocumentSkeleton extends Skeleton {
         return exactMatch;
     }
 
+    private _resolveEmptyCellCaret(hit: INodeInfo, paragraphId: string, tableId: string, row: number, column: number): INodeInfo {
+        if (hit.node.streamType !== DataStreamTreeTokenType.PARAGRAPH) return hit;
+        const source = this._docViewModel.findTableNodeById(tableId)?.children[row]?.children[column];
+        if (!source || source.endIndex !== source.startIndex + 3) return hit;
+        // An empty paragraph has no painted glyph width. Its identity survives offset shifts in retained pages.
+        const offset = source.startIndex + 1;
+        return this._docViewModel.getParagraph(offset)?.paragraphId === paragraphId ? { ...hit, caretOffset: offset } : hit;
+    }
+
+    private _resolveTableCellBoundary(tableId: string, row: number, column: number, segmentId: string, pageIndex: number): DocumentHit {
+        const viewModel = segmentId ? this._docViewModel.getSelfOrHeaderFooterViewModel(segmentId) : this._docViewModel;
+        const cell = viewModel?.findTableNodeById(tableId)?.children[row]?.children[column];
+        if (!cell) return UNRESOLVED_CELL;
+        // Shorter cells have no second text flow when a neighbour continues onto the next page.
+        // Resolve the paragraph before the cell terminator in the original logical cell.
+        const owner = this._findNodeByIndex(cell.endIndex - 2, segmentId, pageIndex);
+        if (!owner || owner.pageType !== DocumentSkeletonPageType.CELL || owner.glyph.streamType !== DataStreamTreeTokenType.PARAGRAPH) return UNRESOLVED_CELL;
+        const physicalRow = owner.page.parent as IDocumentSkeletonRow;
+        if (physicalRow.index !== row || physicalRow.cells[column] !== owner.page ||
+            !physicalRow.parent || getTableIdAndSliceIndex(physicalRow.parent.tableId).tableId !== tableId) {
+            return UNRESOLVED_CELL;
+        }
+        const page = segmentId ? pageIndex : getPagePath(owner.page).path[1];
+        return { node: owner.glyph, segmentId, segmentPage: typeof page === 'number' ? page : pageIndex, ratioX: 0, ratioY: 0 };
+    }
+
     private _collectNearestColumnGroupNode(
         segmentPage: IDocumentSkeletonPage,
         segmentId: string,
@@ -5970,9 +6017,9 @@ export class DocumentSkeleton extends Skeleton {
         y: number,
         pageLength: number,
         nestLevel: number
-    ): Nullable<INodeInfo> {
+    ): DocumentHit {
         const { skeColumnGroups } = segmentPage;
-        let exactMatch: Nullable<INodeInfo>;
+        let exactMatch: DocumentHit;
         if (skeColumnGroups && skeColumnGroups.size > 0) {
             for (const columnGroup of skeColumnGroups.values()) {
                 const { top: columnGroupTop, left: columnGroupLeft, width: columnGroupWidth, height: columnGroupHeight, columns } = columnGroup;

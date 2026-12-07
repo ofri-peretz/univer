@@ -156,6 +156,8 @@ export interface IDocumentSkeletonPage {
     ed: number; // endIndex
     /** Whether this cell page is only a layout placeholder covered by a merged cell. */
     isMergedCellCovered?: boolean;
+    /** Identity of the sole editable paragraph when a retained cell was laid out empty. */
+    emptyCellParagraphId?: string;
     skeDrawings: Map<string, IDocumentSkeletonDrawing>;
     skeTables: Map<string, IDocumentSkeletonTable>; // table skeletons in the page
     skeColumnGroups: Map<string, IDocumentSkeletonColumnGroup>; // column group skeletons in the page
