@@ -15,7 +15,6 @@
  */
 
 import type { Nullable, Workbook } from '@univerjs/core';
-import type { Subscription } from 'rxjs';
 import {
     CommandType,
     Disposable,
@@ -25,7 +24,7 @@ import {
     IUniverInstanceService,
     UniverInstanceType,
 } from '@univerjs/core';
-import { BehaviorSubject, filter, merge, Observable, of, Subject, switchMap } from 'rxjs';
+import { BehaviorSubject, filter, merge, Observable, of, Subject, Subscription, switchMap } from 'rxjs';
 import type { IAutoFilter } from '../models/types';
 import { FILTER_MUTATIONS, ReCalcSheetsFilterMutationId } from '../common/const';
 import { FilterModel } from '../models/filter-model';
@@ -50,6 +49,9 @@ export class SheetsFilterService extends Disposable {
         // Saved filters can be restored before the controller starts listening.
         for (const [unitId, sheets] of this._filterModels) {
             for (const subUnitId of sheets.keys()) {
+                if (subscriber.closed) {
+                    return subscription;
+                }
                 subscriber.next({ unitId, subUnitId });
             }
         }
@@ -348,7 +350,7 @@ export class SheetsFilterService extends Disposable {
                 });
                 const allFilterModels = this._filterModels.get(unitId);
                 if (allFilterModels) {
-                    for (const subUnitId of allFilterModels.keys()) {
+                    for (const subUnitId of Array.from(allFilterModels.keys())) {
                         this.removeFilterModel(unitId, subUnitId);
                     }
                     this._filterModels.delete(unitId);
@@ -400,7 +402,10 @@ export class SheetsFilterService extends Disposable {
         this._filterModelSubscriptions.get(key)?.unsubscribe();
         models.get(subUnitId)?.dispose();
         models.set(subUnitId, filterModel);
-        this._filterModelSubscriptions.set(key, filterModel.filteredOutRows$.subscribe(() => {
+        const subscription = new Subscription();
+        // The first notification is synchronous and can remove the model.
+        this._filterModelSubscriptions.set(key, subscription);
+        subscription.add(filterModel.filteredOutRows$.subscribe(() => {
             this._filterRowsChanged$.next({ unitId, subUnitId });
         }));
     }

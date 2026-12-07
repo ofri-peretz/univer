@@ -17,14 +17,61 @@
 /* eslint-disable perfectionist/sort-imports */
 
 import type { IWorkbookData, Workbook } from '@univerjs/core';
-import { ICommandService, Inject, Injector, IUniverInstanceService, LocaleService, LocaleType, Plugin, RANGE_TYPE, RedoCommandId, sequenceExecute, UndoCommand, UndoCommandId, Univer, UniverInstanceType } from '@univerjs/core';
+import {
+    ICommandService,
+    Inject,
+    Injector,
+    IUniverInstanceService,
+    LocaleService,
+    LocaleType,
+    Plugin,
+    RANGE_TYPE,
+    RedoCommandId,
+    sequenceExecute,
+    UndoCommand,
+    UndoCommandId,
+    Univer,
+    UniverInstanceType,
+} from '@univerjs/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ISetRangeValuesMutationParams } from '@univerjs/sheets';
-import { CopySheetCommand, InsertColByRangeCommand, InsertColMutation, InsertRowByRangeCommand, InsertSheetMutation, MoveColsCommand, MoveColsMutation, MoveRangeCommand, MoveRangeMutation, MoveRowsCommand, MoveRowsMutation, RangeThemeStyle, RefRangeService, RemoveColByRangeCommand, RemoveColCommand, RemoveColMutation, RemoveRowByRangeCommand, RemoveRowCommand, RemoveRowMutation, SetRangeValuesMutation, SetSelectionsOperation, SheetInterceptorService, SheetLazyExecuteScheduleService, SheetRangeThemeModel, SheetsSelectionsService, UniverSheetsPlugin, ZebraCrossingCacheController } from '@univerjs/sheets';
+import {
+    CopySheetCommand,
+    InsertColByRangeCommand,
+    InsertColMutation,
+    InsertRowByRangeCommand,
+    InsertSheetMutation,
+    MoveColsCommand,
+    MoveColsMutation,
+    MoveRangeCommand,
+    MoveRangeMutation,
+    MoveRowsCommand,
+    MoveRowsMutation,
+    RangeThemeStyle,
+    RefRangeService,
+    RemoveColByRangeCommand,
+    RemoveColCommand,
+    RemoveColMutation,
+    RemoveRowByRangeCommand,
+    RemoveRowCommand,
+    RemoveRowMutation,
+    SetRangeValuesMutation,
+    SetSelectionsOperation,
+    SheetInterceptorService,
+    SheetLazyExecuteScheduleService,
+    SheetRangeThemeModel,
+    SheetsSelectionsService,
+    UniverSheetsPlugin,
+    ZebraCrossingCacheController,
+} from '@univerjs/sheets';
 import { SHEET_FILTER_SNAPSHOT_ID, SheetsFilterService } from '../../services/sheet-filter.service';
 import { SheetsFilterController } from '../sheets-filter.controller';
 import { UniverSheetsFilterPlugin } from '../../plugin';
-import { RemoveSheetsFilterMutation, SetSheetsFilterCriteriaMutation, SetSheetsFilterRangeMutation } from '../../commands/mutations/sheets-filter.mutation';
+import {
+    RemoveSheetsFilterMutation,
+    SetSheetsFilterCriteriaMutation,
+    SetSheetsFilterRangeMutation,
+} from '../../commands/mutations/sheets-filter.mutation';
 
 function testWorkbookDataWithFilterFactory(): IWorkbookData {
     return {
@@ -234,7 +281,8 @@ describe('test controller of sheets filter', () => {
             });
             themes.registerRangeThemeStyle(data.id, theme);
             themes.registerRangeThemeRule(theme.getName(), { ...target, range });
-            const readStyle = (row: number) => themes.getCellStyle(target.unitId, target.subUnitId, row, 0);
+            const sheet = book.getSheetBySheetId(target.subUnitId)!;
+            const readStyle = (row: number) => sheet.getCellStyleOnly(row, 0)?.themeStyle;
             expect(readStyle(4)?.bd?.b).toBeDefined();
             const unfilteredStripe = readStyle(3)?.bg?.rgb;
 
@@ -284,7 +332,7 @@ describe('test controller of sheets filter', () => {
                     },
                 }),
             }];
-            headless.createUnit<IWorkbookData, Workbook>(UniverInstanceType.UNIVER_SHEET, data);
+            const book = headless.createUnit<IWorkbookData, Workbook>(UniverInstanceType.UNIVER_SHEET, data);
             const injector = headless.__getInjector();
             injector.get(IUniverInstanceService).focusUnit(target.unitId);
             const themes = injector.get(SheetRangeThemeModel);
@@ -293,15 +341,23 @@ describe('test controller of sheets filter', () => {
             });
             themes.registerRangeThemeStyle(target.unitId, theme);
             themes.registerRangeThemeRule(theme.getName(), { ...target, range });
-            expect(themes.getCellStyle(target.unitId, target.subUnitId, 4, 0)?.bd?.b).toBeDefined();
+            const sheet = book.getSheetBySheetId(target.subUnitId)!;
+            expect(sheet.getCellStyleOnly(4, 0)?.themeStyle?.bd?.b).toBeDefined();
 
             headless.registerPlugin(UniverSheetsFilterPlugin);
             await vi.waitFor(() => {
                 const sheetFilter = injector.get(SheetsFilterService).getFilterModel(target.unitId, target.subUnitId);
                 expect(sheetFilter?.isRowFiltered(4)).toBe(true);
             });
-            expect(themes.getCellStyle(target.unitId, target.subUnitId, 3, 0)?.bd?.b).toBeDefined();
-            expect(themes.getCellStyle(target.unitId, target.subUnitId, 4, 0)?.bd?.b).toBeUndefined();
+            expect(sheet.getCellStyleOnly(3, 0)?.themeStyle?.bd?.b).toBeDefined();
+            expect(sheet.getCellStyleOnly(4, 0)?.themeStyle?.bd?.b).toBeUndefined();
+
+            const filterService = injector.get(SheetsFilterService);
+            expect(injector.get(IUniverInstanceService).disposeUnit(target.unitId)).toBe(true);
+            expect(filterService.getFilterModel(target.unitId, target.subUnitId)).toBeNull();
+            const replay = vi.fn();
+            filterService.filterRowsChanged$.subscribe(replay).unsubscribe();
+            expect(replay).not.toHaveBeenCalled();
         } finally {
             headless.dispose();
         }

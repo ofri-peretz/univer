@@ -14,84 +14,186 @@
  * limitations under the License.
  */
 
-import { Disposable, ICommandService, Inject, IUniverInstanceService } from '@univerjs/core';
-import type { IInsertRowMutationParams, IRemoveRowsMutationParams } from '../basics';
-import type { ISetRowHiddenMutationParams, ISetRowVisibleMutationParams } from '../commands/mutations/set-row-visible.mutation';
-import type { ISetWorksheetRowHeightMutationParams } from '../commands/mutations/set-worksheet-row-height.mutation';
+import type { ICellDataForSheetInterceptor, IRange, Nullable, Workbook } from '@univerjs/core';
+import {
+    composeStyles,
+    Disposable,
+    ICommandService,
+    Inject,
+    InterceptorEffectEnum,
+    IUniverInstanceService,
+    Optional,
+} from '@univerjs/core';
+import { ISheetRowFilteredService } from '@univerjs/engine-formula';
+import type { IRangeThemeStyleItem } from '../models/range-theme-util';
 import { InsertRowMutation } from '../commands/mutations/insert-row-col.mutation';
 import { RemoveRowMutation } from '../commands/mutations/remove-row-col.mutation';
 import { SetRowHiddenMutation, SetRowVisibleMutation } from '../commands/mutations/set-row-visible.mutation';
 import { SetWorksheetRowHeightMutation } from '../commands/mutations/set-worksheet-row-height.mutation';
 import { SheetRangeThemeModel } from '../models/range-theme-model';
+import { ZebraCrossingCache } from '../models/zebra-crossing-cache';
+import { INTERCEPTOR_POINT, RangeThemeInterceptorId } from '../services/sheet-interceptor/interceptor-const';
+import { SheetInterceptorService } from '../services/sheet-interceptor/sheet-interceptor.service';
+
+const ROW_VISIBILITY_MUTATIONS = new Set([
+    InsertRowMutation.id,
+    RemoveRowMutation.id,
+    SetRowVisibleMutation.id,
+    SetRowHiddenMutation.id,
+    SetWorksheetRowHeightMutation.id,
+]);
 
 export class ZebraCrossingCacheController extends Disposable {
+    private readonly _zebraCrossingCacheMap = new Map<string, Map<string, Map<string, ZebraCrossingCache>>>();
+    private readonly _dirtySheets = new Map<string, Set<string>>();
+
     constructor(
-        @Inject(ICommandService) private readonly _commandService: ICommandService,
+        @Inject(ICommandService) commandService: ICommandService,
         @Inject(SheetRangeThemeModel) private readonly _sheetRangeThemeModel: SheetRangeThemeModel,
-        @Inject(IUniverInstanceService) private readonly _univerInstanceService: IUniverInstanceService
+        @Inject(SheetInterceptorService) private readonly _sheetInterceptorService: SheetInterceptorService,
+        @Inject(IUniverInstanceService) private readonly _univerInstanceService: IUniverInstanceService,
+        @Optional(ISheetRowFilteredService) private readonly _sheetRowFilteredService?: ISheetRowFilteredService
     ) {
         super();
-        this._initializeCommandListener();
-    }
-
-    /**
-     * Invalidate the zebra crossing cache for a specific unit and sub-unit.
-     * @param {string} unitId - The ID of the unit.
-     * @param {string} subUnitId - The ID of the sub-unit.
-     */
-    public updateZebraCrossingCache(unitId: string, subUnitId: string) {
-        this._sheetRangeThemeModel.markZebraCrossingCacheDirty(unitId, subUnitId);
-    }
-
-    private _initializeCommandListener() {
-        this.disposeWithMe(this._commandService.onCommandExecuted((commandInfo) => {
-            const { id } = commandInfo;
-            let unitId: string | undefined;
-            let subUnitId: string | undefined;
-            switch (id) {
-                case InsertRowMutation.id:
-                    {
-                        const params = commandInfo.params as IInsertRowMutationParams;
-                        unitId = params.unitId;
-                        subUnitId = params.subUnitId;
-                    }
-                    break;
-                case SetRowVisibleMutation.id:
-                    {
-                        const params = commandInfo.params as ISetRowVisibleMutationParams;
-                        unitId = params.unitId;
-                        subUnitId = params.subUnitId;
-                    }
-                    break;
-                case SetRowHiddenMutation.id:
-                    {
-                        const params = commandInfo.params as ISetRowHiddenMutationParams;
-                        unitId = params.unitId;
-                        subUnitId = params.subUnitId;
-                    }
-                    break;
-                case RemoveRowMutation.id:
-                    {
-                        const params = commandInfo.params as IRemoveRowsMutationParams;
-                        unitId = params.unitId;
-                        subUnitId = params.subUnitId;
-                    }
-                    break;
-                case SetWorksheetRowHeightMutation.id:
-                    {
-                        // only row height change 0 from non-zero or vice versa will trigger the cache update， we can perform in the future
-                        const params = commandInfo.params as ISetWorksheetRowHeightMutationParams;
-                        unitId = params.unitId;
-                        subUnitId = params.subUnitId;
-                    }
-                    break;
-                default:
-                    break;
-            }
-
-            if (unitId && subUnitId) {
-                this._sheetRangeThemeModel.markZebraCrossingCacheDirty(unitId, subUnitId);
+        this.disposeWithMe(commandService.onCommandExecuted(({ id, params }) => {
+            if (ROW_VISIBILITY_MUTATIONS.has(id)) {
+                const { unitId, subUnitId } = params as { unitId: string; subUnitId: string };
+                if (unitId && subUnitId) {
+                    this.updateZebraCrossingCache(unitId, subUnitId);
+                }
             }
         }));
+        this.disposeWithMe(this._sheetRangeThemeModel.ruleChange$.subscribe((event) => {
+            if (event.type === 'deleteUnit') {
+                this._zebraCrossingCacheMap.delete(event.unitId);
+                this._dirtySheets.delete(event.unitId);
+                return;
+            }
+
+            const { unitId, subUnitId, id } = event;
+            const cache = this._zebraCrossingCacheMap.get(unitId)?.get(subUnitId);
+            if (cache?.delete(id) && cache.size === 0) {
+                this._deleteSheetCache(unitId, subUnitId);
+            }
+        }));
+        this._registerIntercept();
+    }
+
+    /** Invalidate the zebra crossing cache for a specific worksheet. */
+    public updateZebraCrossingCache(unitId: string, subUnitId: string): void {
+        if (!this._zebraCrossingCacheMap.get(unitId)?.get(subUnitId)?.size) {
+            return;
+        }
+        let dirtySheets = this._dirtySheets.get(unitId);
+        if (!dirtySheets) {
+            dirtySheets = new Set();
+            this._dirtySheets.set(unitId, dirtySheets);
+        }
+        dirtySheets.add(subUnitId);
+    }
+
+    public getCellStyle(unitId: string, subUnitId: string, row: number, col: number): Nullable<IRangeThemeStyleItem> {
+        const match = this._sheetRangeThemeModel.getCellRangeThemeRule(unitId, subUnitId, row, col);
+        if (!match) {
+            return undefined;
+        }
+        const { id, rule: { rangeInfo: { range }, themeName } } = match;
+        const theme = this._sheetRangeThemeModel.getRangeThemeStyle(unitId, themeName);
+        if (!theme) {
+            return undefined;
+        }
+        if (this._dirtySheets.get(unitId)?.has(subUnitId)) {
+            this._deleteSheetCache(unitId, subUnitId);
+        }
+
+        let unitCache = this._zebraCrossingCacheMap.get(unitId);
+        if (!unitCache) {
+            unitCache = new Map();
+            this._zebraCrossingCacheMap.set(unitId, unitCache);
+        }
+        let sheetCache = unitCache.get(subUnitId);
+        if (!sheetCache) {
+            sheetCache = new Map();
+            unitCache.set(subUnitId, sheetCache);
+        }
+        let cache = sheetCache.get(id);
+        if (!cache) {
+            cache = this._buildRuleCache(unitId, subUnitId, range);
+            sheetCache.set(id, cache);
+        }
+
+        return theme.getStyle(
+            row - range.startRow,
+            col - range.startColumn,
+            row === cache.getLastVisibleRow(),
+            col === range.endColumn,
+            cache.getIsToggled(row)
+        );
+    }
+
+    private _buildRuleCache(unitId: string, subUnitId: string, range: IRange): ZebraCrossingCache {
+        const sheet = this._univerInstanceService.getUnit<Workbook>(unitId)?.getSheetBySheetId(subUnitId);
+        const cache = new ZebraCrossingCache();
+        if (!sheet) {
+            cache.refresh(range, () => true);
+            return cache;
+        }
+
+        const rowCount = sheet.getRowCount();
+        const rowManager = sheet.getRowManager();
+        cache.refresh(range, (row) => row >= rowCount || (
+            sheet.getRowVisible(row) &&
+            rowManager.getRowHeight(row) !== 0 &&
+            !this._sheetRowFilteredService?.getRowFiltered(unitId, subUnitId, row)
+        ));
+        return cache;
+    }
+
+    private _deleteSheetCache(unitId: string, subUnitId: string): void {
+        const unitCache = this._zebraCrossingCacheMap.get(unitId);
+        unitCache?.delete(subUnitId);
+        if (unitCache?.size === 0) {
+            this._zebraCrossingCacheMap.delete(unitId);
+        }
+
+        const dirtySheets = this._dirtySheets.get(unitId);
+        dirtySheets?.delete(subUnitId);
+        if (dirtySheets?.size === 0) {
+            this._dirtySheets.delete(unitId);
+        }
+    }
+
+    private _registerIntercept(): void {
+        this.disposeWithMe(this._sheetInterceptorService.intercept(INTERCEPTOR_POINT.CELL_CONTENT, {
+            id: RangeThemeInterceptorId,
+            effect: InterceptorEffectEnum.Style,
+            handler: (cell, context, next) => {
+                const { row, col, unitId, subUnitId } = context;
+
+                const style = this.getCellStyle(unitId, subUnitId, row, col);
+
+                if (style) {
+                    const newCell: ICellDataForSheetInterceptor = (!cell || cell === context.rawData) ? { ...context.rawData } : cell;
+                    const inheritedStyle = newCell.themeStyle;
+                    if (!inheritedStyle) {
+                        newCell.themeStyle = style;
+                        return next(newCell);
+                    }
+                    newCell.themeStyle = composeStyles(style, inheritedStyle);
+                    if (style.bd && inheritedStyle?.bd) {
+                        newCell.themeStyle.bd = { ...style.bd, ...inheritedStyle.bd };
+                    }
+                    return next(newCell);
+                }
+
+                return next(cell);
+            },
+        }));
+    }
+
+    override dispose(): void {
+        super.dispose();
+        this._zebraCrossingCacheMap.clear();
+        this._dirtySheets.clear();
     }
 }
