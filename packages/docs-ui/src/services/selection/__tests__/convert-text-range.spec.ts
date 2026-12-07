@@ -43,7 +43,7 @@ import {
     NodePositionConvertToCursor,
     pushToPoints,
 } from '../convert-text-range';
-import { getAnchorBounding, getLineBounding } from '../text-range';
+import { getAnchorBounding, getLineBounding, TextRange } from '../text-range';
 
 let testInjector: Injector;
 beforeEach(() => {
@@ -447,6 +447,39 @@ describe('selection convert text range helpers', () => {
             expect(bounds).toMatchObject({ left: 78 + scrollOffset, top: 20, width: 10, height: 10 });
         } else {
             expect(bounds.left).toBe(70 + scrollOffset);
+        }
+    });
+
+    it.each([true, false])('paints a remapped caret at a single position on its first refresh (pointer hit: %s)', (hasHit) => {
+        const position = {
+            page: 1,
+            section: 0,
+            column: 0,
+            line: 0,
+            divide: 0,
+            glyph: 0,
+            isBack: true,
+            segmentPage: 1,
+            pageType: DocumentSkeletonPageType.CELL,
+            path: ['pages', 1, 'skeTables', 'table', 'rows', 0, 'cells', 0],
+        };
+        const lookup = vi.fn(() => position);
+        const scene = { addObject: vi.fn() };
+        const points = [{ x: 12, y: 20 }, { x: 12, y: 20 }, { x: 12, y: 36 }, { x: 12, y: 36 }];
+        const geometry = vi.spyOn(NodePositionConvertToCursor.prototype, 'getRangePointData').mockReturnValue({
+            contentBoxPointGroup: [points],
+            borderBoxPointGroup: [],
+            cursorList: [],
+        });
+        const range = testInjector.createInstance(TextRange, scene as never, { getOffsetConfig: () => ({ docsLeft: 0, docsTop: 0 }) } as never, { findNodePositionByCharIndex: lookup, findGlyphByPosition: () => null } as never, hasHit ? position : undefined, undefined, undefined, '', -1, { startOffset: 41, endOffset: 41 });
+        try {
+            expect(lookup).toHaveBeenCalledTimes(hasHit ? 0 : 1);
+            expect(geometry).toHaveBeenCalledWith(position, position);
+            expect(range.getAnchor()).toMatchObject({ left: 12, top: 20, height: 16 });
+            expect(range.startOffset).toBe(41);
+        } finally {
+            range.dispose();
+            geometry.mockRestore();
         }
     });
 
