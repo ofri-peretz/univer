@@ -36,7 +36,6 @@ type IToggleRange = [number, number];
  */
 export class ZebraCrossingCache {
     private _toggleRanges: IToggleRange[] = [];
-    private _lastVisibleRow = -1;
 
   /**
    * Refresh the cache based on the given range and visibility function.
@@ -52,7 +51,6 @@ export class ZebraCrossingCache {
         let hiddenCount = 0;
         let inToggle = false;
         let toggleStart = -1;
-        let lastVisibleRow = startRow - 1;
 
         for (let row = startRow; row <= endRow; row++) {
             const isVisible = visibleFunc(row);
@@ -72,7 +70,6 @@ export class ZebraCrossingCache {
                 continue;
             }
 
-            lastVisibleRow = row;
             if (hiddenCount % 2 === 1) {
                 if (!inToggle) {
                     inToggle = true;
@@ -95,11 +92,6 @@ export class ZebraCrossingCache {
         }
 
         this._toggleRanges = toggleRanges;
-        this._lastVisibleRow = lastVisibleRow;
-    }
-
-    getLastVisibleRow(): number {
-        return this._lastVisibleRow;
     }
 
     /**

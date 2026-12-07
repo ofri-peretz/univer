@@ -14,20 +14,28 @@
  * limitations under the License.
  */
 
-import type { IRange } from '@univerjs/core';
+import type { ICellDataForSheetInterceptor, IRange, Nullable, Workbook } from '@univerjs/core';
 import {
+    composeStyles,
     Disposable,
     generateRandomId,
     Inject,
+    InterceptorEffectEnum,
     IResourceManagerService,
+    IUniverInstanceService,
+    Optional,
     RTree,
     UniverInstanceType,
 } from '@univerjs/core';
+import { ISheetRowFilteredService } from '@univerjs/engine-formula';
 import { Subject } from 'rxjs';
-import type { IRangeThemeStyleJSON } from './range-theme-util';
+import type { IRangeThemeStyleItem, IRangeThemeStyleJSON } from './range-theme-util';
+import { INTERCEPTOR_POINT, RangeThemeInterceptorId } from '../services/sheet-interceptor/interceptor-const';
+import { SheetInterceptorService } from '../services/sheet-interceptor/sheet-interceptor.service';
 import { RangeThemeStyle } from './range-theme-util';
 import { buildInThemes } from './range-themes/build-in-theme.factory';
 import { defaultRangeThemeStyle, defaultRangeThemeStyleJSONWithLastRowStyle } from './range-themes/default';
+import { ZebraCrossingCache } from './zebra-crossing-cache';
 
 export interface IRangeThemeRangeInfo {
     range: IRange;
@@ -39,10 +47,6 @@ export interface IRangeThemeStyleRule {
     rangeInfo: IRangeThemeRangeInfo;
     themeName: string;
 }
-
-type IRangeThemeRuleChangeEvent =
-    | { type: 'remove'; unitId: string; subUnitId: string; id: string }
-    | { type: 'deleteUnit'; unitId: string };
 
 interface ISheetRangeThemeModelJSON {
     rangeThemeStyleRuleMap: Record<string, IRangeThemeStyleRule>;
@@ -56,15 +60,25 @@ export class SheetRangeThemeModel extends Disposable {
     private _rangeThemeStyleRuleMap: Map<string, Map<string, IRangeThemeStyleRule>> = new Map();
     private _rTreeCollection: Map<string, RTree> = new Map();
     private _defaultRangeThemeMap: Map<string, RangeThemeStyle> = new Map();
-    private readonly _ruleChange$ = new Subject<IRangeThemeRuleChangeEvent>();
-    /** @internal */
-    public readonly ruleChange$ = this._ruleChange$.asObservable();
+    /**
+     * This map is used to cache zebra crossing toggle ranges for each unitId and subUnitId, IRangeThemeStyleRule id
+     */
+    private _zebraCrossingCacheMap: Map<string, Map<string, Map<string, ZebraCrossingCache>>> = new Map();
 
-    private readonly _rangeThemeMapChanged$ = new Subject<{ type: 'add' | 'remove'; styleName: string }>();
+    private _rowVisibleFuncSet: Map<string, Map<string, Set<number>>> = new Map();
+    private readonly _dirtyZebraSheets = new Map<string, Set<string>>();
+
+    private _rangeThemeMapChanged$ = new Subject<{ type: 'add' | 'remove'; styleName: string }>();
     public rangeThemeMapChange$ = this._rangeThemeMapChanged$.asObservable();
 
-    constructor(@Inject(IResourceManagerService) private readonly _resourceManagerService: IResourceManagerService) {
+    constructor(
+        @Inject(SheetInterceptorService) private _sheetInterceptorService: SheetInterceptorService,
+        @Inject(IResourceManagerService) private _resourceManagerService: IResourceManagerService,
+        @Inject(IUniverInstanceService) private readonly _univerInstanceService: IUniverInstanceService,
+        @Optional(ISheetRowFilteredService) private readonly _sheetRowFilteredService?: ISheetRowFilteredService
+    ) {
         super();
+        this._registerIntercept();
         this._initSnapshot();
         this._initDefaultTheme();
     }
@@ -106,6 +120,56 @@ export class SheetRangeThemeModel extends Disposable {
         return this._ensureRangeThemeStyleMap(unitId).get(name);
     }
 
+    private _getSheetRowVisibleFuncSet(unitId: string, subUnitId: string): Set<number> {
+        if (!this._rowVisibleFuncSet.has(unitId)) {
+            this._rowVisibleFuncSet.set(unitId, new Map());
+        }
+        const subUnitMap = this._rowVisibleFuncSet.get(unitId)!;
+        if (!subUnitMap.has(subUnitId)) {
+            subUnitMap.set(subUnitId, new Set());
+        }
+
+        return subUnitMap.get(subUnitId)!;
+    }
+
+    public refreshSheetRowVisibleFuncSet(unitId: string, subUnitId: string) {
+        const set = this._getSheetRowVisibleFuncSet(unitId, subUnitId);
+        set.clear();
+        const workbook = this._univerInstanceService.getUnit<Workbook>(unitId);
+        if (workbook) {
+            const sheet = workbook.getSheetBySheetId(subUnitId);
+            if (sheet) {
+                const rowCount = sheet.getRowCount();
+                const rowManager = sheet.getRowManager();
+                for (let i = 0; i < rowCount; i++) {
+                    const visible = sheet.getRowVisible(i);
+                    if (!visible) {
+                        set.add(i);
+                    } else {
+                        if (rowManager.getRowHeight(i) === 0 || this._sheetRowFilteredService?.getRowFiltered(unitId, subUnitId, i)) {
+                            set.add(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private _ensureZebraCrossingCache(unitId: string, subUnitId: string, id: string): ZebraCrossingCache {
+        if (!this._zebraCrossingCacheMap.has(unitId)) {
+            this._zebraCrossingCacheMap.set(unitId, new Map());
+        }
+        const subUnitMap = this._zebraCrossingCacheMap.get(unitId)!;
+        if (!subUnitMap.has(subUnitId)) {
+            subUnitMap.set(subUnitId, new Map());
+        }
+        const cacheMap = subUnitMap.get(subUnitId)!;
+        if (!cacheMap.has(id)) {
+            cacheMap.set(id, new ZebraCrossingCache());
+        }
+        return cacheMap.get(id)!;
+    }
+
     /**
      * Register range theme styles
      * @param {string} themeName
@@ -118,6 +182,9 @@ export class SheetRangeThemeModel extends Disposable {
         const rTreeCollection = this._ensureRTreeCollection(unitId);
         ruleMap.set(id, { rangeInfo, themeName });
         rTreeCollection.insert({ unitId, sheetId: subUnitId, range, id });
+
+        this._ensureZebraCrossingCache(unitId, subUnitId, id);
+        this.markZebraCrossingCacheDirty(unitId, subUnitId);
     }
 
     getRegisteredRangeThemeStyle(rangeInfo: IRangeThemeRangeInfo): string | undefined {
@@ -135,31 +202,60 @@ export class SheetRangeThemeModel extends Disposable {
     }
 
     /** @internal */
-    public getCellRangeThemeRule(
-        unitId: string,
-        subUnitId: string,
-        row: number,
-        col: number
-    ): { id: string; rule: IRangeThemeStyleRule } | undefined {
-        const range = { startRow: row, startColumn: col, endRow: row, endColumn: col };
-        const id = this._rTreeCollection.get(unitId)?.searchGenerator({ unitId, sheetId: subUnitId, range }).next().value;
-        if (typeof id !== 'string') {
-            return undefined;
+    markZebraCrossingCacheDirty(unitId: string, subUnitId: string): void {
+        if (!this._zebraCrossingCacheMap.get(unitId)?.get(subUnitId)?.size) {
+            return;
         }
-        const rule = this._rangeThemeStyleRuleMap.get(unitId)?.get(id);
-        return rule ? { id, rule } : undefined;
+
+        this._rowVisibleFuncSet.get(unitId)?.delete(subUnitId);
+        let dirtySheets = this._dirtyZebraSheets.get(unitId);
+        if (!dirtySheets) {
+            dirtySheets = new Set();
+            this._dirtyZebraSheets.set(unitId, dirtySheets);
+        }
+        dirtySheets.add(subUnitId);
+    }
+
+    refreshZebraCrossingCacheBySheet(unitId: string, subUnitId: string): void {
+        const cacheMap = this._zebraCrossingCacheMap.get(unitId)?.get(subUnitId);
+        if (!cacheMap?.size) {
+            return;
+        }
+
+        if (!this._rowVisibleFuncSet.get(unitId)?.has(subUnitId)) {
+            this.refreshSheetRowVisibleFuncSet(unitId, subUnitId);
+        }
+        const hiddenRows = this._getSheetRowVisibleFuncSet(unitId, subUnitId);
+        const ruleMap = this._ensureRangeThemeStyleRuleMap(unitId);
+        cacheMap.forEach((zebraCache, id) => {
+            const themeRule = ruleMap.get(id);
+            if (themeRule) {
+                zebraCache.refresh(themeRule.rangeInfo.range, (row) => !hiddenRows.has(row));
+            } else {
+                cacheMap.delete(id);
+            }
+        });
+        this._dirtyZebraSheets.get(unitId)?.delete(subUnitId);
     }
 
     removeRangeThemeRule(themeName: string, rangeInfo: IRangeThemeRangeInfo): void {
         const { unitId, subUnitId, range } = rangeInfo;
         const rTreeCollection = this._ensureRTreeCollection(unitId);
-        const themes = rTreeCollection.bulkSearch([{ unitId, sheetId: subUnitId, range }]);
+        const themes = Array.from(rTreeCollection.bulkSearch([{ unitId, sheetId: subUnitId, range }]));
         const themeRuleMap = this._ensureRangeThemeStyleRuleMap(unitId);
-        for (const id of themes) {
-            if (typeof id === 'string' && themeRuleMap.get(id)?.themeName === themeName) {
-                themeRuleMap.delete(id);
-                rTreeCollection.remove({ unitId, sheetId: subUnitId, range, id });
-                this._ruleChange$.next({ type: 'remove', unitId, subUnitId, id });
+        for (let i = 0; i < themes.length; i++) {
+            const themeRule = themeRuleMap.get(themes[i] as string);
+            if (themeRule && themeRule.themeName === themeName) {
+                themeRuleMap.delete(themes[i] as string);
+                rTreeCollection.remove({ unitId, sheetId: subUnitId, range, id: themes[i] as string });
+
+                // remove zebra crossing cache
+                const subUnitCacheMap = this._zebraCrossingCacheMap.get(unitId)?.get(subUnitId);
+                subUnitCacheMap?.delete(themes[i] as string);
+                if (!subUnitCacheMap?.size) {
+                    this._rowVisibleFuncSet.get(unitId)?.delete(subUnitId);
+                    this._dirtyZebraSheets.get(unitId)?.delete(subUnitId);
+                }
                 break;
             }
         }
@@ -213,6 +309,66 @@ export class SheetRangeThemeModel extends Disposable {
             return this._defaultRangeThemeMap.get(name)!;
         }
         return this._ensureRangeThemeStyleMap(unitId).get(name)!;
+    }
+
+    public getCellStyle(unitId: string, subUnitId: string, row: number, col: number): Nullable<IRangeThemeStyleItem> {
+        const range = { startRow: row, startColumn: col, endRow: row, endColumn: col };
+        const rTreeCollection = this._ensureRTreeCollection(unitId);
+        const themes = Array.from(rTreeCollection.bulkSearch([{ unitId, sheetId: subUnitId, range }]));
+        if (themes[0]) {
+            const themeRuleMap = this._ensureRangeThemeStyleRuleMap(unitId);
+            const themeRule = themeRuleMap.get(themes[0] as string);
+            if (themeRule) {
+                const { rangeInfo, themeName } = themeRule;
+                const offsetRow = row - rangeInfo.range.startRow;
+                const offsetCol = col - rangeInfo.range.startColumn;
+                const theme = this.getRangeThemeStyle(unitId, themeName);
+                if (this._dirtyZebraSheets.get(unitId)?.has(subUnitId)) {
+                    this.refreshZebraCrossingCacheBySheet(unitId, subUnitId);
+                }
+
+                let lastVisibleRow = rangeInfo.range.endRow;
+                const hiddenRows = this._getSheetRowVisibleFuncSet(unitId, subUnitId);
+                while (lastVisibleRow >= rangeInfo.range.startRow && hiddenRows.has(lastVisibleRow)) {
+                    lastVisibleRow--;
+                }
+
+                const zebraCache = this._ensureZebraCrossingCache(unitId, subUnitId, themes[0] as string);
+                const isToggled = zebraCache.getIsToggled(row);
+                if (theme) {
+                    return theme.getStyle(offsetRow, offsetCol, row === lastVisibleRow, col === rangeInfo.range.endColumn, isToggled);
+                }
+            }
+        }
+        return undefined;
+    }
+
+    private _registerIntercept(): void {
+        this.disposeWithMe(this._sheetInterceptorService.intercept(INTERCEPTOR_POINT.CELL_CONTENT, {
+            id: RangeThemeInterceptorId,
+            effect: InterceptorEffectEnum.Style,
+            handler: (cell, context, next) => {
+                const { row, col, unitId, subUnitId } = context;
+
+                const style = this.getCellStyle(unitId, subUnitId, row, col);
+
+                if (style) {
+                    const newCell: ICellDataForSheetInterceptor = (!cell || cell === context.rawData) ? { ...context.rawData } : cell;
+                    const inheritedStyle = newCell.themeStyle;
+                    if (!inheritedStyle) {
+                        newCell.themeStyle = style;
+                        return next(newCell);
+                    }
+                    newCell.themeStyle = composeStyles(style, inheritedStyle);
+                    if (style.bd && inheritedStyle?.bd) {
+                        newCell.themeStyle.bd = { ...style.bd, ...inheritedStyle.bd };
+                    }
+                    return next(newCell);
+                }
+
+                return next(cell);
+            },
+        }));
     }
 
     toJson(unitId: string) {
@@ -272,7 +428,9 @@ export class SheetRangeThemeModel extends Disposable {
         this._rangeThemeStyleMap.delete(unitId);
         this._rangeThemeStyleRuleMap.delete(unitId);
         this._rTreeCollection.delete(unitId);
-        this._ruleChange$.next({ type: 'deleteUnit', unitId });
+        this._zebraCrossingCacheMap.delete(unitId);
+        this._rowVisibleFuncSet.delete(unitId);
+        this._dirtyZebraSheets.delete(unitId);
     }
 
     private _initSnapshot(): void {
@@ -308,7 +466,8 @@ export class SheetRangeThemeModel extends Disposable {
         this._rangeThemeStyleRuleMap.clear();
         this._defaultRangeThemeMap.clear();
         this._rTreeCollection.clear();
-        this._ruleChange$.complete();
-        this._rangeThemeMapChanged$.complete();
+        this._zebraCrossingCacheMap.clear();
+        this._rowVisibleFuncSet.clear();
+        this._dirtyZebraSheets.clear();
     }
 }

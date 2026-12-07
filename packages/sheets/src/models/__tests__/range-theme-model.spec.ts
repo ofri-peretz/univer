@@ -14,24 +14,43 @@
  * limitations under the License.
  */
 
-import type { IRange, Univer } from '@univerjs/core';
-import { Tools } from '@univerjs/core';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Injector, IRange, Univer, Workbook } from '@univerjs/core';
+import { ICommandService, IUniverInstanceService, Tools, UniverInstanceType } from '@univerjs/core';
+import { ISheetRowFilteredService } from '@univerjs/engine-formula';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SetRowHiddenMutation } from '../../commands/mutations/set-row-visible.mutation';
+import { ZebraCrossingCacheController } from '../../controllers/zebar-crossing.controller';
 import { createTestBase, TEST_WORKBOOK_DATA_DEMO } from '../../services/__tests__/util';
+import { SheetInterceptorService } from '../../services/sheet-interceptor/sheet-interceptor.service';
 import { SheetRangeThemeModel } from '../range-theme-model';
 import { RangeThemeStyle } from '../range-theme-util';
 
 describe('SheetRangeThemeModel', () => {
     let univer: Univer;
+    let get: Injector['get'];
     let model: SheetRangeThemeModel;
     let unitId: string;
     let subUnitId: string;
+    let filteredRows: Set<number>;
 
     beforeEach(() => {
-        const testBed = createTestBase(Tools.deepClone(TEST_WORKBOOK_DATA_DEMO), [[SheetRangeThemeModel]]);
+        filteredRows = new Set();
+        const testBed = createTestBase(Tools.deepClone(TEST_WORKBOOK_DATA_DEMO), [
+            [SheetInterceptorService],
+            [ISheetRowFilteredService, {
+                useValue: {
+                    getRowFiltered: (_unitId: string, _subUnitId: string, row: number) => filteredRows.has(row),
+                },
+            }],
+            [SheetRangeThemeModel],
+            [ZebraCrossingCacheController],
+        ]);
+
         univer = testBed.univer;
-        model = testBed.get(SheetRangeThemeModel);
-        const workbook = testBed.sheet;
+        get = testBed.get;
+        model = get(SheetRangeThemeModel);
+
+        const workbook = get(IUniverInstanceService).getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)!;
         unitId = workbook.getUnitId();
         subUnitId = workbook.getActiveSheet()!.getSheetId();
     });
@@ -59,8 +78,8 @@ describe('SheetRangeThemeModel', () => {
         });
 
         const customTheme = new RangeThemeStyle('custom-theme', {
-            wholeStyle: { bg: { rgb: '#ffeeee' } },
-            firstRowStyle: { bg: { rgb: '#aaffaa' } },
+            wholeStyle: { bg: { rgb: '#ffeeee' } as any },
+            firstRowStyle: { bg: { rgb: '#aaffaa' } as any },
         });
 
         model.registerRangeThemeStyle(unitId, customTheme);
@@ -74,9 +93,9 @@ describe('SheetRangeThemeModel', () => {
         sub.unsubscribe();
     });
 
-    it('finds a worksheet rule by cell and emits its ID when removed', () => {
+    it('should register range theme rule and return style from cell query', () => {
         const customTheme = new RangeThemeStyle('rule-theme', {
-            wholeStyle: { bg: { rgb: '#ccccff' } },
+            wholeStyle: { bg: { rgb: '#ccccff' } as any },
         });
         model.registerRangeThemeStyle(unitId, customTheme);
 
@@ -88,12 +107,7 @@ describe('SheetRangeThemeModel', () => {
         });
 
         expect(model.getRegisteredRangeThemeStyle({ unitId, subUnitId, range })).toBe('rule-theme');
-        const match = model.getCellRangeThemeRule(unitId, subUnitId, 1, 1);
-        expect(match?.rule).toEqual({ themeName: 'rule-theme', rangeInfo: { unitId, subUnitId, range } });
-        expect(model.getCellRangeThemeRule(unitId, subUnitId, 3, 1)).toBeUndefined();
-        expect(model.getCellRangeThemeRule(unitId, 'sheet2', 1, 1)).toBeUndefined();
-        const events: unknown[] = [];
-        const subscription = model.ruleChange$.subscribe((event) => events.push(event));
+        expect(model.getCellStyle(unitId, subUnitId, 1, 1)).toBeDefined();
 
         model.removeRangeThemeRule('rule-theme', {
             unitId,
@@ -101,14 +115,69 @@ describe('SheetRangeThemeModel', () => {
             range,
         });
         expect(model.getRegisteredRangeThemeStyle({ unitId, subUnitId, range })).toBeUndefined();
-        expect(model.getCellRangeThemeRule(unitId, subUnitId, 1, 1)).toBeUndefined();
-        expect(events).toEqual([{ type: 'remove', unitId, subUnitId, id: match?.id }]);
-        subscription.unsubscribe();
+    });
+
+    it('does not scan row visibility for a worksheet with no range theme rule', () => {
+        const commands = get(ICommandService);
+        commands.registerCommand(SetRowHiddenMutation);
+        get(ZebraCrossingCacheController);
+        const worksheet = get(IUniverInstanceService).getUnit<Workbook>(unitId)!.getSheetBySheetId(subUnitId)!;
+        const getRowVisible = vi.spyOn(worksheet, 'getRowVisible');
+
+        expect(commands.syncExecuteCommand(SetRowHiddenMutation.id, {
+            unitId,
+            subUnitId,
+            ranges: [{ startRow: 2, endRow: 2, startColumn: 0, endColumn: 1 }],
+        })).toBe(true);
+        expect(worksheet.getRowRawVisible(2)).toBe(false);
+        expect(model.getCellStyle(unitId, subUnitId, 2, 0)).toBeUndefined();
+        expect(getRowVisible).not.toHaveBeenCalled();
+    });
+
+    it('rebuilds a re-registered theme from current row visibility only when its style is read', () => {
+        const customTheme = new RangeThemeStyle('zebra-theme', {
+            lastRowStyle: { bd: { b: { s: 1, cl: { rgb: '#000000' } } } },
+        });
+        model.registerRangeThemeStyle(unitId, customTheme);
+
+        const rangeInfo = { unitId, subUnitId, range: { startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 } };
+        model.registerRangeThemeRule('zebra-theme', rangeInfo);
+        expect(model.getCellStyle(unitId, subUnitId, 3, 0)?.bd?.b).toBeDefined();
+
+        model.removeRangeThemeRule('zebra-theme', rangeInfo);
+        expect(model.getCellStyle(unitId, subUnitId, 3, 0)).toBeUndefined();
+        filteredRows.add(3);
+
+        const worksheet = get(IUniverInstanceService).getUnit<Workbook>(unitId)!.getSheetBySheetId(subUnitId)!;
+        const getRowVisible = vi.spyOn(worksheet, 'getRowVisible');
+
+        model.registerRangeThemeRule('zebra-theme', rangeInfo);
+        expect(getRowVisible).not.toHaveBeenCalled();
+        expect(model.getCellStyle(unitId, subUnitId, 2, 0)?.bd?.b).toBeDefined();
+        expect(model.getCellStyle(unitId, subUnitId, 3, 0)?.bd?.b).toBeUndefined();
+        expect(getRowVisible).toHaveBeenCalledTimes(worksheet.getRowCount());
+    });
+
+    it('should apply the last row style to the last visible row after filtering', () => {
+        const customTheme = new RangeThemeStyle('filtered-last-row-theme', {
+            wholeStyle: { bg: { rgb: '#f5f5f5' } as any },
+            lastRowStyle: { bd: { b: { s: 1, cl: { rgb: '#000000' } } } as any },
+        });
+        model.registerRangeThemeStyle(unitId, customTheme);
+
+        const range: IRange = { startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 };
+        model.registerRangeThemeRule('filtered-last-row-theme', { unitId, subUnitId, range });
+        filteredRows.add(3);
+        model.refreshSheetRowVisibleFuncSet(unitId, subUnitId);
+        model.refreshZebraCrossingCacheBySheet(unitId, subUnitId);
+
+        expect(model.getCellStyle(unitId, subUnitId, 2, 0)?.bd?.b).toBeDefined();
+        expect(model.getCellStyle(unitId, subUnitId, 3, 0)?.bd?.b).toBeUndefined();
     });
 
     it('should serialize/deserialize and remove unit resources', () => {
         const customTheme = new RangeThemeStyle('json-theme', {
-            wholeStyle: { bg: { rgb: '#ddddee' } },
+            wholeStyle: { bg: { rgb: '#ddddee' } as any },
         });
         model.registerRangeThemeStyle(unitId, customTheme);
 
@@ -120,19 +189,10 @@ describe('SheetRangeThemeModel', () => {
         expect(json.rangeThemeStyleRuleMap).toBeDefined();
         expect(json.rangeThemeStyleMapJson).toBeDefined();
 
-        const events: unknown[] = [];
-        const subscription = model.ruleChange$.subscribe((event) => events.push(event));
         model.deleteUnitId(unitId);
-        expect(model.toJson(unitId)).toBe('{}');
-        expect(model.getCellRangeThemeRule(unitId, subUnitId, 1, 1)).toBeUndefined();
-        expect(events).toEqual([{ type: 'deleteUnit', unitId }]);
-        subscription.unsubscribe();
+        expect(model.getALLRegisteredTheme(unitId)).toEqual([]);
 
         model.fromJSON(unitId, json);
-        expect(model.getCustomRangeThemeStyle(unitId, 'json-theme')?.toJson()).toEqual(customTheme.toJson());
-        expect(model.getCellRangeThemeRule(unitId, subUnitId, 1, 1)?.rule).toEqual({
-            themeName: 'json-theme',
-            rangeInfo: { unitId, subUnitId, range },
-        });
+        expect(model.getALLRegisteredTheme(unitId)).toContain('json-theme');
     });
 });

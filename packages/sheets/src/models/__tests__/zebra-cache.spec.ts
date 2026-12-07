@@ -18,21 +18,6 @@ import { describe, expect, it } from 'vitest';
 import { ZebraCrossingCache } from '../zebra-crossing-cache';
 
 describe('ZebraCrossingCache', () => {
-    it.each([
-        { hidden: [], expected: 6 },
-        { hidden: [6], expected: 5 },
-        { hidden: [5, 6], expected: 4 },
-        { hidden: [3, 4, 5, 6], expected: 2 },
-    ])('tracks the last visible row after refreshing with hidden rows $hidden', ({ hidden, expected }) => {
-        const cache = new ZebraCrossingCache();
-        const range = { startRow: 3, endRow: 6, startColumn: 0, endColumn: 0 };
-
-        cache.refresh(range, () => true);
-        cache.refresh(range, (row) => !hidden.includes(row));
-
-        expect(cache.getLastVisibleRow()).toBe(expected);
-    });
-
     it('should correctly refresh and calculate toggle ranges for odd rows visible', () => {
         const visibleFunc = (row: number) => row !== 3 && row !== 10 && row !== 16; // Rows 3, 10, and 16 are hidden
         const zebraCache = new ZebraCrossingCache();

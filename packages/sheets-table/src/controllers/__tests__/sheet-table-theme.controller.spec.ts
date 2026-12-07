@@ -26,7 +26,6 @@ import {
     SheetRangeThemeModel,
     SheetRangeThemeService,
     UniverSheetsPlugin,
-    ZebraCrossingCacheController,
 } from '@univerjs/sheets';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AddSheetTableCommand } from '../../commands/commands/add-sheet-table.command';
@@ -55,7 +54,6 @@ describe('SheetsTableThemeController', () => {
             [TableManager],
             [SheetInterceptorService],
             [SheetRangeThemeModel],
-            [ZebraCrossingCacheController],
             [SheetRangeThemeService],
             [SheetsTableThemeController],
             [SheetsTableController],
@@ -66,7 +64,7 @@ describe('SheetsTableThemeController', () => {
         locale.setLocale(LocaleType.EN_US);
         locale.setDirection('ltr');
         injector.get(SheetInterceptorService);
-        injector.get(ZebraCrossingCacheController);
+        injector.get(SheetRangeThemeModel);
         injector.get(SheetsTableThemeController);
         injector.get(SheetsTableController);
         workbook = univer.createUnit<IWorkbookData, Workbook>(UniverInstanceType.UNIVER_SHEET, {
@@ -98,12 +96,12 @@ describe('SheetsTableThemeController', () => {
         const id = manager.addTable('book', 'sheet', 'Orders', { startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 }, ['Name', 'Amount']);
         const table = manager.getTable('book', id)!;
         const sheet = workbook.getActiveSheet();
-        const zebra = univer.__getInjector().get(ZebraCrossingCacheController);
+        const model = univer.__getInjector().get(SheetRangeThemeModel);
         expect(table.toJSON().meta).toBeUndefined();
-        expect(sheet.getCell(1, 1)?.themeStyle).toBe(zebra.getCellStyle('book', 'sheet', 1, 1));
+        expect(sheet.getCell(1, 1)?.themeStyle).toBe(model.getCellStyle('book', 'sheet', 1, 1));
         expect(sheet.getComposedCellStyle(2, 1).bg?.rgb).toBe('#abcdef');
         table.setTableMeta({ _xlsx: { options: { headerRowDxfStyle: { cl: { rgb: '#123456' } } } } });
-        expect(sheet.getCell(1, 1)?.themeStyle).toBe(zebra.getCellStyle('book', 'sheet', 1, 1));
+        expect(sheet.getCell(1, 1)?.themeStyle).toBe(model.getCellStyle('book', 'sheet', 1, 1));
         expect(sheet.getCell(0, 1)?.themeStyle?.cl?.rgb).toBe('#123456');
         expect(sheet.getCellRaw(1, 1)).toEqual({ v: 12 });
     });
@@ -210,18 +208,20 @@ describe('SheetsTableThemeController', () => {
             });
             expect(sheet.isRowFiltered(2)).toBe(true);
             expect(sheet.isRowFiltered(5)).toBe(true);
-            const readStyle = (row: number) => sheet.getCellStyleOnly(row, 0)?.themeStyle;
+            const readStyle = (row: number) => themes.getCellStyle(target.unitId, target.subUnitId, row, 0);
             expect(readStyle(1)?.bg?.rgb).toBe(firstStripe);
             expect(readStyle(3)?.bg?.rgb).toBe(secondStripe);
             expect(readStyle(6)?.bd?.b).toBeDefined();
 
-            const scanVisibility = vi.spyOn(sheet, 'getRowVisible');
+            const scanVisibility = vi.spyOn(themes, 'refreshSheetRowVisibleFuncSet');
+            const refreshStripes = vi.spyOn(themes, 'refreshZebraCrossingCacheBySheet');
             expect(commands.syncExecuteCommand(RemoveRowByRangeCommand.id, {
                 ...target,
                 range: { startRow: 1, endRow: 3, startColumn: 0, endColumn: 1 },
             })).toBe(true);
             expect(table.getRange().endRow).toBe(4);
             expect(scanVisibility).not.toHaveBeenCalled();
+            expect(refreshStripes).not.toHaveBeenCalled();
 
             expect(sheet.getCellRaw(2, 0)?.v).toBe('Keep visible');
             expect(sheet.getCellRaw(4, 0)?.v).toBe('Keep visible');
@@ -229,17 +229,21 @@ describe('SheetsTableThemeController', () => {
             expect(readStyle(2)?.bd?.b).toBeUndefined();
             expect(readStyle(4)?.bg?.rgb).toBe(secondStripe);
             expect(readStyle(4)?.bd?.b).toBeDefined();
-            expect(scanVisibility).toHaveBeenCalledTimes(5);
+            expect(scanVisibility).toHaveBeenCalledTimes(1);
+            expect(refreshStripes).toHaveBeenCalledTimes(1);
 
             scanVisibility.mockClear();
+            refreshStripes.mockClear();
             expect(await commands.executeCommand(UndoCommand.id)).toBe(true);
             expect(table.getRange().endRow).toBe(6);
             expect(scanVisibility).not.toHaveBeenCalled();
+            expect(refreshStripes).not.toHaveBeenCalled();
             expect(readStyle(1)?.bg?.rgb).toBe(firstStripe);
             expect(readStyle(3)?.bg?.rgb).toBe(secondStripe);
             expect(readStyle(3)?.bd?.b).toBeUndefined();
             expect(readStyle(6)?.bd?.b).toBeDefined();
-            expect(scanVisibility).toHaveBeenCalledTimes(7);
+            expect(scanVisibility).toHaveBeenCalledTimes(1);
+            expect(refreshStripes).toHaveBeenCalledTimes(1);
         } finally {
             headless.dispose();
         }
