@@ -50,6 +50,9 @@ export class SheetsFilterService extends Disposable {
         // Saved filters can be restored before the controller starts listening.
         for (const [unitId, sheets] of this._filterModels) {
             for (const subUnitId of sheets.keys()) {
+                if (subscriber.closed) {
+                    return subscription;
+                }
                 subscriber.next({ unitId, subUnitId });
             }
         }
@@ -348,7 +351,7 @@ export class SheetsFilterService extends Disposable {
                 });
                 const allFilterModels = this._filterModels.get(unitId);
                 if (allFilterModels) {
-                    for (const subUnitId of allFilterModels.keys()) {
+                    for (const subUnitId of Array.from(allFilterModels.keys())) {
                         this.removeFilterModel(unitId, subUnitId);
                     }
                     this._filterModels.delete(unitId);

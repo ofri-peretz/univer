@@ -250,9 +250,11 @@ export class SheetRangeThemeModel extends Disposable {
                 rTreeCollection.remove({ unitId, sheetId: subUnitId, range, id: themes[i] as string });
 
                 // remove zebra crossing cache
-                const subUnitCacheMap = this._zebraCrossingCacheMap.get(unitId)?.get(subUnitId);
+                const unitCacheMap = this._zebraCrossingCacheMap.get(unitId);
+                const subUnitCacheMap = unitCacheMap?.get(subUnitId);
                 subUnitCacheMap?.delete(themes[i] as string);
                 if (!subUnitCacheMap?.size) {
+                    unitCacheMap?.delete(subUnitId);
                     this._rowVisibleFuncSet.get(unitId)?.delete(subUnitId);
                     this._dirtyZebraSheets.get(unitId)?.delete(subUnitId);
                 }
@@ -320,9 +322,13 @@ export class SheetRangeThemeModel extends Disposable {
             const themeRule = themeRuleMap.get(themes[0] as string);
             if (themeRule) {
                 const { rangeInfo, themeName } = themeRule;
+                const theme = this.getRangeThemeStyle(unitId, themeName);
+                if (!theme) {
+                    return undefined;
+                }
+
                 const offsetRow = row - rangeInfo.range.startRow;
                 const offsetCol = col - rangeInfo.range.startColumn;
-                const theme = this.getRangeThemeStyle(unitId, themeName);
                 if (this._dirtyZebraSheets.get(unitId)?.has(subUnitId)) {
                     this.refreshZebraCrossingCacheBySheet(unitId, subUnitId);
                 }
@@ -335,9 +341,7 @@ export class SheetRangeThemeModel extends Disposable {
 
                 const zebraCache = this._ensureZebraCrossingCache(unitId, subUnitId, themes[0] as string);
                 const isToggled = zebraCache.getIsToggled(row);
-                if (theme) {
-                    return theme.getStyle(offsetRow, offsetCol, row === lastVisibleRow, col === rangeInfo.range.endColumn, isToggled);
-                }
+                return theme.getStyle(offsetRow, offsetCol, row === lastVisibleRow, col === rangeInfo.range.endColumn, isToggled);
             }
         }
         return undefined;

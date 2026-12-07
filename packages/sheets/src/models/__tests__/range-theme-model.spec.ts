@@ -134,6 +134,23 @@ describe('SheetRangeThemeModel', () => {
         expect(getRowVisible).not.toHaveBeenCalled();
     });
 
+    it('defers visibility scans until a matching rule has a registered theme', () => {
+        const themeName = 'late-theme';
+        const range = { startRow: 0, endRow: 3, startColumn: 0, endColumn: 1 };
+        const worksheet = get(IUniverInstanceService).getUnit<Workbook>(unitId)!.getSheetBySheetId(subUnitId)!;
+        const getRowVisible = vi.spyOn(worksheet, 'getRowVisible');
+        model.registerRangeThemeRule(themeName, { unitId, subUnitId, range });
+
+        expect(model.getCellStyle(unitId, subUnitId, 2, 0)).toBeUndefined();
+        expect(getRowVisible).not.toHaveBeenCalled();
+
+        model.registerRangeThemeStyle(unitId, new RangeThemeStyle(themeName, {
+            wholeStyle: { bg: { rgb: '#f5f5f5' } },
+        }));
+        expect(model.getCellStyle(unitId, subUnitId, 2, 0)?.bg?.rgb).toBe('#f5f5f5');
+        expect(getRowVisible).toHaveBeenCalledTimes(worksheet.getRowCount());
+    });
+
     it('rebuilds a re-registered theme from current row visibility only when its style is read', () => {
         const customTheme = new RangeThemeStyle('zebra-theme', {
             lastRowStyle: { bd: { b: { s: 1, cl: { rgb: '#000000' } } } },
