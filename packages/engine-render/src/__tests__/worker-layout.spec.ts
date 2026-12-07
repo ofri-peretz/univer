@@ -205,19 +205,21 @@ describe('worker document layout session', () => {
             };
             const bed = createParagraphLayoutTestBed('', {
                 body: body('9'),
-                drawings: drawing ? { picture: {
-                    drawingId: 'picture',
-                    unitId: 'doc',
-                    subUnitId: 'doc',
-                    drawingType: DrawingTypeEnum.DRAWING_BLOCK,
-                    layoutType: PositionedObjectLayoutType.INLINE,
-                    docTransform: {
-                        angle: 0,
-                        positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 0 },
-                        positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
-                        size: { width: 30, height: 16 },
-                    },
-                } } : undefined,
+                drawings: drawing
+                    ? { picture: {
+                        drawingId: 'picture',
+                        unitId: 'doc',
+                        subUnitId: 'doc',
+                        drawingType: DrawingTypeEnum.DRAWING_BLOCK,
+                        layoutType: PositionedObjectLayoutType.INLINE,
+                        docTransform: {
+                            angle: 0,
+                            positionH: { relativeFrom: ObjectRelativeFromH.PAGE, posOffset: 0 },
+                            positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+                            size: { width: 30, height: 16 },
+                        },
+                    } }
+                    : undefined,
                 documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 260, height: 600 } },
             });
             const registration = registerDocumentReferenceLayoutResolver(bed.dataModel, {
@@ -832,38 +834,43 @@ describe('worker document layout session', () => {
         }
     });
 
+    function createCaretTableDocument(flavor: DocumentFlavor, word: string, appendix = 'Appendix', continuedSection = false) {
+        const t = DataStreamTreeTokenType;
+        const cells = [word, 'B', 'C', 'D', 'E'];
+        const table = t.TABLE_START + cells.map((cell) =>
+            `${t.TABLE_ROW_START + t.TABLE_CELL_START + cell}\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`
+        ).join('') + t.TABLE_END;
+        const dataStream = `Cover\r${table}\r\r${'Appendix\r'.repeat(3)}${continuedSection ? '\n' : ''}${'Appendix\r'.repeat(3)}${appendix}\r${'Appendix\r'.repeat(8)}\n`;
+        const startIndex = dataStream.indexOf(table);
+        return createParagraphLayoutTestBed('', {
+            documentStyle: { documentFlavor: flavor, pageSize: { width: 180, height: 186 }, marginTop: 10, marginBottom: 10, marginLeft: 10, marginRight: 10 },
+            body: {
+                dataStream,
+                paragraphs: [...dataStream.matchAll(/\r/g)].map((m, i) => ({ startIndex: m.index, paragraphId: `p${i}` })),
+                sectionBreaks: [...dataStream.matchAll(/\n/g)].map((m, i) => ({
+                    startIndex: m.index,
+                    sectionId: `s${i}`,
+                    ...(continuedSection && m.index === dataStream.length - 1 ? { marginLeft: 40, marginRight: 40 } : {}),
+                })),
+                tables: [{ tableId: 'rows', startIndex, endIndex: startIndex + table.length - 1 }],
+            },
+            tableSource: { rows: {
+                tableId: 'rows',
+                layout: TableLayoutType.FIXED,
+                textWrap: TableTextWrapType.NONE,
+                align: TableAlignmentType.START,
+                indent: { v: 0 },
+                size: { type: TableSizeType.SPECIFIED, width: { v: 40 } },
+                tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 40 } } }],
+                tableRows: cells.map(() => ({ trHeight: { hRule: TableRowHeightRule.AT_LEAST, val: { v: 20 } }, tableCells: [{}] })),
+            } },
+        });
+    }
+
     it.each([DocumentFlavor.MODERN, DocumentFlavor.TRADITIONAL])('keeps the caret row when a composition wraps in an inline table (flavor %i)', (flavor) => {
         mockWorkerCanvas();
-        const create = (word: string) => {
-            const t = DataStreamTreeTokenType;
-            const cells = [word, 'B', 'C', 'D', 'E'];
-            const table = t.TABLE_START + cells.map((cell) =>
-                `${t.TABLE_ROW_START + t.TABLE_CELL_START + cell}\r\n${t.TABLE_CELL_END}${t.TABLE_ROW_END}`
-            ).join('') + t.TABLE_END;
-            const dataStream = `Cover\r${table}\r\r${'Appendix\r'.repeat(15)}\n`;
-            const startIndex = dataStream.indexOf(table);
-            return createParagraphLayoutTestBed('', {
-                documentStyle: { documentFlavor: flavor, pageSize: { width: 180, height: 186 }, marginTop: 10, marginBottom: 10, marginLeft: 10, marginRight: 10 },
-                body: {
-                    dataStream,
-                    paragraphs: [...dataStream.matchAll(/\r/g)].map((m, i) => ({ startIndex: m.index, paragraphId: `p${i}` })),
-                    sectionBreaks: [...dataStream.matchAll(/\n/g)].map((m, i) => ({ startIndex: m.index, sectionId: `s${i}` })),
-                    tables: [{ tableId: 'rows', startIndex, endIndex: startIndex + table.length - 1 }],
-                },
-                tableSource: { rows: {
-                    tableId: 'rows',
-                    layout: TableLayoutType.FIXED,
-                    textWrap: TableTextWrapType.NONE,
-                    align: TableAlignmentType.START,
-                    indent: { v: 0 },
-                    size: { type: TableSizeType.SPECIFIED, width: { v: 40 } },
-                    tableColumns: [{ size: { type: TableSizeType.SPECIFIED, width: { v: 40 } } }],
-                    tableRows: cells.map(() => ({ trHeight: { hRule: TableRowHeightRule.AT_LEAST, val: { v: 20 } }, tableCells: [{}] })),
-                } },
-            });
-        };
-        const before = create('25');
-        const after = create('25zhongguo');
+        const before = createCaretTableDocument(flavor, '25');
+        const after = createCaretTableDocument(flavor, '25zhongguo');
         const warm = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
         const cold = DocumentSkeleton.create(after.viewModel, after.injector.get(LocaleService));
         try {
@@ -911,6 +918,64 @@ describe('worker document layout session', () => {
         } finally {
             warm.dispose();
             cold.dispose();
+        }
+    });
+
+    it.each([false, true])('publishes a later paragraph from the retained table tail across a continued section %s', (continuedSection) => {
+        mockWorkerCanvas();
+        const before = createCaretTableDocument(DocumentFlavor.MODERN, '25', 'Appendix', continuedSection);
+        const tableEdit = createCaretTableDocument(DocumentFlavor.MODERN, '25测试', 'Appendix', continuedSection);
+        const skeleton = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
+        try {
+            skeleton.calculate();
+            const baseline = skeleton.getSkeletonData()!.pages[0];
+            before.viewModel.reset(tableEdit.dataModel);
+            const text = tableEdit.dataModel.getBody()!.dataStream;
+            const tableAnchor = text.indexOf('测试');
+            const start = skeleton.startIncrementalLayout({
+                reason: 'edit',
+                anchor: tableAnchor,
+                priorityAnchor: tableAnchor + 2,
+                foregroundEndOffset: text.indexOf('Appendix') + 2,
+                invalidation: { oldStart: tableAnchor, oldEnd: tableAnchor, newEnd: tableAnchor + 2 },
+                reuseUnaffectedTail: false,
+            });
+            let progress = skeleton.stepIncrementalLayout(start, 0, 1);
+            for (let i = 0; i < 12 && !progress.anchorReady; i++) progress = skeleton.stepIncrementalLayout(start, 0, 1);
+            expect(progress.anchorReady).toBe(true);
+            expect(progress.complete).toBe(false);
+
+            const at = text.lastIndexOf('Appendix\r'.repeat(9)) + 'Appendix'.length;
+            for (const [prior, word] of [['', '你'], ['你', '你好']]) {
+                const next = createCaretTableDocument(DocumentFlavor.MODERN, '25测试', `Appendix${word}`, continuedSection);
+                before.viewModel.reset(next.dataModel);
+                const generation = skeleton.startIncrementalLayout({
+                    reason: 'edit',
+                    anchor: at + prior.length,
+                    priorityAnchor: at + word.length,
+                    foregroundEndOffset: at + word.length,
+                    invalidation: { oldStart: at + prior.length, oldEnd: at + prior.length, newEnd: at + word.length },
+                    reuseUnaffectedTail: false,
+                });
+                expect(skeleton.stepIncrementalLayout(generation, 0, 1).didPublishAnchor).toBe(true);
+                expect(skeleton.findNodeByCharIndex(at + prior.length)?.content).toBe(word.at(-1));
+                const visible = skeleton.getSkeletonData()!.pages[0];
+                expect(visible.skeTables.get('rows')!.parent).toBe(visible);
+                expect(baseline.skeTables.get('rows')!.parent).toBe(baseline);
+                const cold = DocumentSkeleton.create(next.viewModel, next.injector.get(LocaleService));
+                try {
+                    cold.calculate();
+                    const line = (layout: DocumentSkeleton) => layout.findNodeByCharIndex(at)!.parent!.parent!;
+                    const expected = line(cold);
+                    const actual = line(skeleton);
+                    expect(actual.top).toBeCloseTo(expected.top, 6);
+                    expect(normalizeSkeleton({ ...actual, top: expected.top })).toEqual(normalizeSkeleton(expected));
+                } finally {
+                    cold.dispose();
+                }
+            }
+        } finally {
+            skeleton.dispose();
         }
     });
 

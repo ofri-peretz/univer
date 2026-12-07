@@ -20,6 +20,7 @@ import type {
     DataStreamTreeTokenType,
     IColorStyle,
     IDocDrawingBase,
+    IMargin,
     INestingLevel,
     IParagraphBorder,
     IParagraphProperties,
@@ -194,6 +195,8 @@ export type IDocumentSectionPageGeometry = Pick<
 export interface IDocumentSkeletonSection {
     /** Original geometry when a continuous section was merged into a page with different margins or dimensions. */
     sourcePageGeometry?: IDocumentSectionPageGeometry;
+    /** Authored margins when this section continued on a physical page with different margins. */
+    declaredMargins?: IMargin;
     columns: IDocumentSkeletonColumn[];
     colCount: number; // column count
     // section coordinate system relative to page

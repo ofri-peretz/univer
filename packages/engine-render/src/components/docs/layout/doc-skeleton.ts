@@ -684,15 +684,16 @@ function getSectionPageNumberStart(ctx: ILayoutContext, sectionIndex: number, pa
     return page.pageNumber;
 }
 
-function hasCompatiblePageGeometry(page: IDocumentSectionPageGeometry, config: ReturnType<typeof prepareSectionBreakConfig>): boolean {
-    const { pageSize, pageOrient, marginTop, marginBottom, marginLeft, marginRight } = config;
-    return page.pageWidth === pageSize?.width &&
-        page.pageHeight === pageSize?.height &&
-        page.pageOrient === pageOrient &&
-        page.originMarginTop === marginTop &&
-        page.originMarginBottom === marginBottom &&
-        page.marginLeft === marginLeft &&
-        page.marginRight === marginRight;
+function hasCompatiblePageGeometry(
+    page: IDocumentSectionPageGeometry,
+    config: ReturnType<typeof prepareSectionBreakConfig>,
+    declaredMargins?: IDocumentSkeletonSection['declaredMargins']
+): boolean {
+    return hasCompatiblePhysicalPage(page, config) &&
+        (declaredMargins?.marginTop ?? page.originMarginTop) === config.marginTop &&
+        (declaredMargins?.marginBottom ?? page.originMarginBottom) === config.marginBottom &&
+        (declaredMargins?.marginLeft ?? page.marginLeft) === config.marginLeft &&
+        (declaredMargins?.marginRight ?? page.marginRight) === config.marginRight;
 }
 
 function refitTableAfterWrappedParagraph(
@@ -1008,7 +1009,7 @@ function isLocalTextReplacement(oldText: string | undefined, text: string | unde
         oldText.slice(0, edit.oldStart) === text.slice(0, edit.oldStart) && oldText.slice(edit.oldEnd) === text.slice(edit.newEnd);
 }
 
-function hasCompatiblePhysicalPage(page: IDocumentSkeletonPage, config: ReturnType<typeof prepareSectionBreakConfig>): boolean {
+function hasCompatiblePhysicalPage(page: IDocumentSectionPageGeometry, config: ReturnType<typeof prepareSectionBreakConfig>): boolean {
     const { pageSize, pageOrient } = config;
     return page.pageWidth === pageSize?.width &&
         page.pageHeight === pageSize?.height &&
@@ -2678,7 +2679,14 @@ export class DocumentSkeleton extends Skeleton {
         const sections = this.getViewModel().getChildren();
         if (mode === 'continuous' && reuseInteractionPagePrefix && !preserveInteractionWindow &&
             anchor != null && invalidation && previousSkeleton && previousSkeleton === this._lastCompleteSkeletonData && foregroundEndOffset != null) {
-            const resumed = this._resumeContinuousInteraction(ctx, previousSkeleton, anchor, invalidation, foregroundEndOffset);
+            // Main can resume from the displayed table tail after the caret moves. The
+            // Worker still owns the earliest invalidation and the canonical suffix.
+            const source = this._continuousPreview?.source ?? previousSkeleton;
+            const resume = (snapshot: IDocumentSkeletonCached) =>
+                this._resumeContinuousInteraction(ctx, snapshot, invalidation.oldStart, invalidation, foregroundEndOffset);
+            const resumed = resume(source) ?? (interactionSkeleton && interactionSkeleton !== source && this._layoutBodyText.has(interactionSkeleton)
+                ? resume(interactionSkeleton)
+                : null);
             if (resumed) {
                 return resumed;
             }
@@ -3324,7 +3332,7 @@ export class DocumentSkeleton extends Skeleton {
         if (!boundary || boundary.type !== LineType.PARAGRAPH || boundary.isBehindTable || boundary.bullet ||
             boundary.ed !== start - 1 || boundary.paragraphIndex !== boundary.ed ||
             first.type !== LineType.PARAGRAPH ||
-            !hasCompatiblePageGeometry(section.sourcePageGeometry ?? page, config) ||
+            !hasCompatiblePageGeometry(section.sourcePageGeometry ?? page, config, section.declaredMargins) ||
             !hasCompatiblePageGeometry(page, prepareSectionBreakConfig(ctx, 0))) {
             return null;
         }
@@ -3512,7 +3520,7 @@ export class DocumentSkeleton extends Skeleton {
             const section = page.sections[sectionIndex];
             const column = section.columns[0];
             const anchors = indexDrawingAnchorOffsets(this._docViewModel.getBody());
-            const prepared = clonePageFlowForPublish({
+            const prefix = {
                 ...page,
                 sections: [...page.sections.slice(0, sectionIndex), {
                     ...section,
@@ -3520,8 +3528,17 @@ export class DocumentSkeleton extends Skeleton {
                 }],
                 skeTables: new Map([...page.skeTables].filter(([, table]) => table.ed < start)),
                 skeDrawings: new Map([...page.skeDrawings].filter(([id]) => anchors.get(id)! < start)),
-            });
+            };
+            // The previous foreground table preview already owns its flow. Move the
+            // unchanged prefix when publishing; canonical and Worker graphs stay isolated.
+            const transfer = preview?.page === page && preview.tail != null && source !== this._lastCompleteSkeletonData;
+            const prepared = transfer ? prefix : clonePageFlowForPublish(prefix);
             const current = prepared.sections[sectionIndex];
+            if (transfer) {
+                for (const prior of prepared.sections) prior.parent = prepared;
+                for (const line of current.columns[0].lines) line.parent = current.columns[0];
+                for (const table of prepared.skeTables.values()) table.parent = prepared;
+            }
             preview = {
                 source,
                 start,
@@ -4643,6 +4660,11 @@ export class DocumentSkeleton extends Skeleton {
                     : progress;
                 this._externalLayoutProgress = visibleProgress;
                 if (foregroundUpdate != null) {
+                    // A spliced preview may now share objects with the staged Worker flow.
+                    const preview = this._continuousPreview;
+                    if (preview && preview.page === this._skeletonData?.pages[pageIndex]) {
+                        preview.tail = undefined;
+                    }
                     this._publishedHeadingCollapseSignature = this._getHeadingCollapseSignature();
                     this._dirty$.next(true);
                 }
@@ -7233,7 +7255,7 @@ export class DocumentSkeleton extends Skeleton {
             if (layoutAnchor != null) {
                 this._restoreContinuousSection(curSkeletonPage, columnProperties!, columnSeparatorType!);
             } else {
-                this._addNewSectionByContinuous(curSkeletonPage, columnProperties!, columnSeparatorType!);
+                this._addNewSectionByContinuous(curSkeletonPage, sectionBreakConfig);
             }
         } else if (!reuseNextColumn && (layoutAnchor == null || curSkeletonPage == null)) {
             const previousSkeletonPage = allSkeletonPages[allSkeletonPages.length - 2];
@@ -7832,7 +7854,7 @@ export class DocumentSkeleton extends Skeleton {
                 if (sectionLayoutAnchor != null) {
                     this._restoreContinuousSection(curSkeletonPage, columnProperties!, columnSeparatorType!);
                 } else {
-                    this._addNewSectionByContinuous(curSkeletonPage, columnProperties!, columnSeparatorType!);
+                    this._addNewSectionByContinuous(curSkeletonPage, sectionBreakConfig);
                 }
                 reuseCurrentPage = true;
             } else if (reuseNextColumn) {
@@ -7931,8 +7953,7 @@ export class DocumentSkeleton extends Skeleton {
     // A page with multiple sections only occurs in SectionType.CONTINUOUS
     private _addNewSectionByContinuous(
         curSkeletonPage: IDocumentSkeletonPage,
-        columnProperties: ISectionColumnProperties[],
-        columnSeparatorType: ColumnSeparatorType
+        config: ReturnType<typeof prepareSectionBreakConfig>
     ) {
         const sections = curSkeletonPage.sections;
         const lastSection = sections[sections.length - 1];
@@ -7948,13 +7969,17 @@ export class DocumentSkeleton extends Skeleton {
         const pageContentHeight = pageHeight - curPageMT - curPageMB;
         const lastSectionBottom = Math.max((lastSection?.top || 0) + (lastSection?.height || 0), getEndnoteFlowBottom(curSkeletonPage));
         const newSection = createSkeletonSection(
-            columnProperties,
-            columnSeparatorType,
+            config.columnProperties!,
+            config.columnSeparatorType!,
             lastSectionBottom,
             0,
             pageContentWidth,
             pageContentHeight - lastSectionBottom
         );
+        if (this._docViewModel.getDataModel().documentStyle.documentFlavor === DocumentFlavor.MODERN && !hasCompatiblePageGeometry(curSkeletonPage, config)) {
+            const { marginTop, marginBottom, marginLeft, marginRight } = config;
+            newSection.declaredMargins = { marginTop, marginBottom, marginLeft, marginRight };
+        }
         newSection.parent = curSkeletonPage;
         sections.push(newSection);
     }
